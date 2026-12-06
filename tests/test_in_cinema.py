@@ -42,6 +42,14 @@ def test_the_window_edge_is_inclusive():
     assert in_cinema(_movie(_days_ago(IN_CINEMA_WINDOW_DAYS + 1)), NOW) is False
 
 
+def test_the_tag_ends_after_45_days():
+    # Fixed days, not the constant: Tenzing (#138) was still tagged at day
+    # 51 under the old 120-day window because Cinemeta had no dvdRelease.
+    assert in_cinema(_movie(_days_ago(45)), NOW) is True
+    assert in_cinema(_movie(_days_ago(46)), NOW) is False
+    assert in_cinema(_movie(_days_ago(51)), NOW) is False
+
+
 def test_a_future_release_is_not_in_cinema_yet():
     assert in_cinema(_movie(_days_ago(-1)), NOW) is False
 
