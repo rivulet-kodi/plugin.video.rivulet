@@ -4,6 +4,10 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.49.2
+
+- Fix: films that are already out to stream or buy no longer keep the IN CINEMA tag for months; it now ends 45 days after release.
+
 ## v0.49.1
 
 - Fix: the streaming server can no longer be crashed by a misbehaving peer or a malformed torrent, and torrent streaming is more efficient. Comes with rivulet-engine v0.34.0, installed automatically.
