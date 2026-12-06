@@ -274,8 +274,11 @@ def year_range(value, now_word):
 
 
 #: How long after its `released` date a movie with no home release yet is
-#: still tagged IN CINEMA. See `in_cinema()`.
-IN_CINEMA_WINDOW_DAYS = 120
+#: still tagged IN CINEMA. See `in_cinema()`. 45 days is the usual US
+#: theatrical window since 2020; 120 kept titles such as Tenzing tagged
+#: weeks after their streaming release, because Cinemeta often never
+#: fills `dvdRelease` in for a streaming-first film (#138).
+IN_CINEMA_WINDOW_DAYS = 45
 
 
 def _release_date(value):
@@ -331,8 +334,9 @@ def in_cinema(meta, now=None):
       `IN_CINEMA_WINDOW_DAYS` days old, and
     * there is no `dvdRelease`.
 
-    The 120-day ceiling is a judgement call that also guards against a
-    catalog that never fills `dvdRelease` in: without it such a title
+    The 45-day ceiling is the usual theatrical window, and it also guards
+    against a catalog that never fills `dvdRelease` in, which Cinemeta
+    often does for streaming-first films (#138): without it such a title
     would be tagged forever. An addon that omits `released`, or sends a
     bare year, is never tagged.
 
