@@ -1002,9 +1002,11 @@ def _parse_progress_timestamp(value):
     the same as an expired one."""
     if not isinstance(value, str):
         return None
+    if len(value) != 20 or value[10] != 'T' or not value.endswith('Z'):
+        return None
     try:
-        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
-    except (TypeError, ValueError):
+        return datetime.datetime.fromisoformat(value[:19])
+    except ValueError:
         return None
 
 

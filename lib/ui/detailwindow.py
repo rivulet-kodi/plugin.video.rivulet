@@ -40,6 +40,7 @@ payloads `lib.library` builds (`library_add_payload`/
 `_open_context_menu()` for why the row wording is fetched live every
 time rather than cached.
 """
+import datetime
 import threading
 import time
 
@@ -254,7 +255,7 @@ def _short_date(iso_date):
     if not text:
         return ''
     try:
-        stamp = time.strptime(text[:10], '%Y-%m-%d')
+        stamp = datetime.date.fromisoformat(text[:10]).timetuple()
     except ValueError:
         return text
     fmt = ''

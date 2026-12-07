@@ -740,9 +740,11 @@ def is_context_stale(started_at, now, max_age_seconds=MAX_STARTUP_AGE_SECONDS):
     callers decide what "stale" means for their own now-playing context."""
     if not started_at:
         return True
+    if not isinstance(started_at, str) or len(started_at) != 20 or started_at[10] != 'T' or not started_at.endswith('Z'):
+        return True
     try:
-        parsed = datetime.datetime.strptime(started_at, "%Y-%m-%dT%H:%M:%SZ")
-    except (TypeError, ValueError):
+        parsed = datetime.datetime.fromisoformat(started_at[:19])
+    except ValueError:
         return True
     parsed = parsed.replace(tzinfo=datetime.timezone.utc)
     return (now - parsed).total_seconds() > max_age_seconds

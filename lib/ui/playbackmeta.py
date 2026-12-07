@@ -289,7 +289,7 @@ def _release_date(value):
     if not isinstance(value, str):
         return None
     try:
-        return datetime.datetime.strptime(value.strip()[:10], '%Y-%m-%d').date()
+        return datetime.date.fromisoformat(value.strip()[:10])
     except ValueError:
         return None
 

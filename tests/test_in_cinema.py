@@ -284,3 +284,16 @@ def test_the_newer_of_the_cache_and_a_live_read_wins(cache_mtime, live_mtime, wa
 def test_signed_out_ignores_a_cache_left_on_disk():
     watchmarks.refresh(_Store(auth=None, cache=[_record(timesWatched=1)]))
     assert watchmarks.is_watched({'id': 'tt1', 'type': 'movie'}) is False
+
+
+def test_in_cinema_survives_a_broken_strptime(monkeypatch):
+    """#137: Kodi's embedded Python can leave `datetime.strptime` unusable
+    (TypeError: 'NoneType' object is not callable); that blanked Home."""
+    from lib.ui import playbackmeta
+
+    class _NoStrptime(datetime.datetime):
+        strptime = None
+
+    monkeypatch.setattr(playbackmeta.datetime, 'datetime', _NoStrptime)
+    assert playbackmeta._release_date('2026-05-01T00:00:00.000Z') == datetime.date(2026, 5, 1)
+    assert playbackmeta._release_date('2026') is None
