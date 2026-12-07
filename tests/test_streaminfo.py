@@ -983,7 +983,7 @@ def test_stream_fields_none_info_cache_state_is_dim_em_dash():
     fields = stream_fields(None)
     assert fields == {
         "title": "", "quality": "", "quality_color": "C7EDEDED", "release": "", "flags": "",
-        "provider": "", "size": "", "seeders": "", "cache_state": "\u2014", "cache_color": "4DEDEDED",
+        "provider": "", "languages": "", "size": "", "seeders": "", "cache_state": "\u2014", "cache_color": "4DEDEDED",
     }
 
 
@@ -1001,6 +1001,18 @@ def test_a_stream_with_no_quality_or_source_is_titled_by_its_own_lines():
     assert stream_fields(described)["title"] == "Mixdrop \u00b7 [ITA]"
     # A row with a quality chip or source keeps its columns; no title line.
     assert stream_fields(parse_stream(AIOSTREAMS_STREAM, addon_name="AIOStreams"))["title"] == ""
+
+
+def test_stream_fields_carries_torrentio_flag_languages():
+    """Issue #137: Torrentio's flag line was parsed but never reached the
+    row layout, which shows only the discrete fields."""
+    info = parse_stream({
+        "name": "Torrentio\n4k DV | HDR",
+        "title": "Dexter.Resurrection.S02E02.ITA.ENG.2160p.WEB-DL.mkv\n"
+                 "\U0001f464 71 \U0001f4be 10.47 GB \u2699\ufe0f 1337x\n"
+                 "\U0001f1ec\U0001f1e7 / \U0001f1ee\U0001f1f9",
+    }, addon_name="Torrentio")
+    assert stream_fields(info)["languages"] == "EN / IT"
 
 
 def test_stream_fields_against_real_aiostreams_fixture():
