@@ -4,6 +4,10 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.49.4
+
+- Fix: Home, search and the source list no longer come up empty on Kodi builds where Python's date parser fails (seen on CoreELEC).
+
 ## v0.49.3
 
 - Fix: the source list now shows each Torrentio source's languages (e.g. `Torrentio · EN / IT`) on the second line of the row.
