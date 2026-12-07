@@ -1126,6 +1126,8 @@ def stream_fields(info):
     Extended/Hybrid/P8) - the design's big bold row label is the
     former. `flags` joins codec + HDR/DV + audio tags, mirroring
     `format_label()`'s own codec/HDR grouping with audio appended.
+    `languages` rides the second line after `provider` (Torrentio's
+    flag emoji decode to codes; Kodi's fonts can't draw the flags).
     """
     info = info or {}
 
@@ -1163,6 +1165,7 @@ def stream_fields(info):
         'release': info.get('source') or '',
         'flags': ' \u00b7 '.join(flags_bits),
         'provider': info.get('addon') or '',
+        'languages': ' / '.join(info.get('languages') or []),
         'size': info.get('size_text') or '',
         'seeders': str(seeders) if seeders is not None else '',
         'cache_state': cache_state,
