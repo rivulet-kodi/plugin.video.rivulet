@@ -549,8 +549,13 @@ def _normalize_iso(value):
                 offset = sign + tail.split(sign, 1)[1]
                 break
         text = head + offset
+    stamp, offset = text[:19], text[19:]
+    if len(offset) == 5 and offset[0] in '+-':
+        offset = offset[:3] + ':' + offset[3:]
+    if len(stamp) != 19 or stamp[10] != 'T' or len(offset) != 6 or offset[0] not in '+-':
+        return None
     try:
-        parsed = datetime.datetime.strptime(text.replace('+00:00', '+0000'), '%Y-%m-%dT%H:%M:%S%z')
+        parsed = datetime.datetime.fromisoformat(stamp + offset)
     except ValueError:
         return None
     return iso8601_utc(parsed)
