@@ -4,6 +4,10 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.49.5
+
+- Fix: security updates for the streaming server. Comes with rivulet-engine v0.34.1, installed automatically.
+
 ## v0.49.4
 
 - Fix: Home, search and the source list no longer come up empty on Kodi builds where Python's date parser fails (seen on CoreELEC).
