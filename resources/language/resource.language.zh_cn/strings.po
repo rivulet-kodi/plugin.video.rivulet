@@ -1615,3 +1615,7 @@ msgstr "未找到此标题的详细信息"
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr "不排序"
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr "播放在 %s 处停滞，正在重新缓冲"

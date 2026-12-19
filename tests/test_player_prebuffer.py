@@ -1600,3 +1600,145 @@ def test_keepalive_pin_stops_on_416(kodi_stubs):
 
     kodi_stubs.player._KeepAlivePin(_FakeServer(), INFO_HASH, 0, 0, lambda: False)._run()
     assert calls == [1]
+
+
+# --- resume-aware pre-buffer: buffer where Kodi will seek, not the front ------
+
+MIB = 1024 * 1024
+
+
+def _prebuffer_with_resume(kodi_stubs, monkeypatch, script, resume, **stream_overrides):
+    """Runs `_prebuffer_torrent()` for `resume` against `script`; returns
+    `(result, pins)` where `pins` records every keep-alive pin it started."""
+    player = kodi_stubs.player
+    script.install(monkeypatch, player)
+    pins = []
+    monkeypatch.setattr(player, '_start_keepalive_pin', lambda *args: pins.append(args))
+    result = player._prebuffer_torrent(
+        script.build_class()('http://server'), _torrent_stream(fileIdx=0, **stream_overrides),
+        'http://server/x/0', player.RivuletProgress(), _NullMonitor(), resume=resume,
+    )
+    return result, pins
+
+
+def _stats_with_length(length):
+    return {'files': [{'name': 'Show.S01E03.mkv', 'path': 'Show.S01E03.mkv', 'length': length, 'offset': 0}]}
+
+
+def test_resume_prebuffer_reads_the_front_then_a_window_at_the_estimated_offset_and_pins_at_its_end(
+    kodi_stubs, monkeypatch,
+):
+    # Resume at 25% of a 1000 MiB file; the buffer target is 5 MiB, so the
+    # window opens 1.25 MiB (a quarter of it) before the 250 MiB estimate.
+    window = 250 * MIB - 5 * MIB // 4
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB),
+        iter_front_attempts=[[2 * MIB], [5 * MIB]],
+    )
+
+    (proceed, url, filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert (proceed, url, filename) == (True, 'http://server/x/0', 'Show.S01E03.mkv')
+    assert script.iter_front_calls == [(INFO_HASH, 0, 2 * MIB), (INFO_HASH, 0, window + 5 * MIB)]
+    assert script.iter_front_start_bytes == [0, window]
+    assert [(args[1], args[2], args[3]) for args in pins] == [(INFO_HASH, 0, window + 5 * MIB)]
+    assert any(
+        'resume window' in msg and 'window=[%d, %d)' % (window, window + 5 * MIB) in msg
+        for msg, level in kodi_stubs.env.log_calls if level == kodi_stubs.compat.xbmc.LOGINFO
+    )
+
+
+def test_resume_prebuffer_window_read_resumes_from_what_the_attempt_already_got(kodi_stubs, monkeypatch):
+    window = 250 * MIB - 5 * MIB // 4
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB),
+        iter_front_attempts=[[2 * MIB], [100 * 1024], [5 * MIB - 100 * 1024]],  # under the header floor: retried
+    )
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is True
+    assert script.iter_front_start_bytes == [0, window, window + 100 * 1024]
+    assert [args[3] for args in pins] == [window + 5 * MIB]
+
+
+def test_resume_prebuffer_without_a_known_length_keeps_buffering_the_front_only(kodi_stubs, monkeypatch):
+    script = _ServerScript(create_engine_result={}, iter_front_attempts=[[DEFAULT_TARGET_BYTES]])
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is True
+    assert script.iter_front_calls == [(INFO_HASH, 0, DEFAULT_TARGET_BYTES)]
+    assert [args[3] for args in pins] == [DEFAULT_TARGET_BYTES]
+
+
+def test_resume_prebuffer_near_the_start_of_the_file_is_just_the_front_buffer(kodi_stubs, monkeypatch):
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB), iter_front_attempts=[[DEFAULT_TARGET_BYTES]],
+    )
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(1_000, 2_400_000),
+    )
+
+    assert proceed is True
+    assert script.iter_front_calls == [(INFO_HASH, 0, DEFAULT_TARGET_BYTES)]
+    assert [args[3] for args in pins] == [DEFAULT_TARGET_BYTES]
+
+
+def test_resume_prebuffer_starts_on_the_front_when_the_window_cannot_be_read(kodi_stubs, monkeypatch):
+    from lib.stremio.server import ServerError
+
+    window = 250 * MIB - 5 * MIB // 4
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB),
+        iter_front_attempts=[[2 * MIB], ServerError('GET failed: ReadTimeout')],  # the window never answers
+    )
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is True  # the front is readable: Kodi can open the file
+    assert [args[3] for args in pins] == [window]  # and the pin warms where its seek lands
+    assert set(script.iter_front_start_bytes[1:]) == {window}  # every retry stayed on the window
+
+
+def test_resume_prebuffer_with_an_unreadable_front_fails_like_the_front_only_path(kodi_stubs, monkeypatch):
+    from lib.stremio.server import ServerError
+
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB),
+        iter_front_attempts=[ServerError('GET failed: ReadTimeout')],
+    )
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is False
+    assert pins == []
+    assert set(script.iter_front_start_bytes) == {0}  # the window was never attempted
+
+
+def test_resume_prebuffer_cancelled_in_the_window_resolves_false_without_a_pin(kodi_stubs, monkeypatch):
+    env = kodi_stubs.env
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB),
+        iter_front_attempts=[[2 * MIB], [1 * MIB, 1 * MIB]],
+    )
+    # Back is pressed once the window read is under way (the third chunk).
+    env.cancel = lambda: script.iter_front_calls and len(script.iter_front_calls) >= 2
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is False
+    assert pins == []

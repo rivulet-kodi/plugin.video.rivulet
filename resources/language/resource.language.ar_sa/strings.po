@@ -1615,3 +1615,7 @@ msgstr "لم يتم العثور على تفاصيل لهذا العنوان"
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr "بدون ترتيب"
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr "توقف التشغيل عند %s، جارٍ التخزين المؤقت مجددًا"

@@ -1615,3 +1615,7 @@ msgstr "Geen details gevonden voor deze titel"
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr "Niet sorteren"
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr "Afspelen bleef hangen op %s, opnieuw bufferen"

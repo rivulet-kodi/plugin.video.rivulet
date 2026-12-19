@@ -1615,3 +1615,7 @@ msgstr "Nie znaleziono szczegółów tego tytułu"
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr "Nie sortuj"
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr "Odtwarzanie zatrzymało się na %s, ponowne buforowanie"

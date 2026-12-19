@@ -1615,3 +1615,7 @@ msgstr "Bu başlık için ayrıntı bulunamadı"
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr "Sıralama yapma"
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr "Oynatma %s konumunda takıldı, yeniden arabelleğe alınıyor"

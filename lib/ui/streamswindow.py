@@ -105,7 +105,7 @@ from lib.stremio import streaminfo
 from lib.ui.binge import next_video, pick_binge_stream
 from lib.ui.creditsrow import CREDITS, fill_credits, open_credit
 from lib.ui.dependencies import get_client, get_store
-from lib.ui.playbackmeta import episode_code
+from lib.ui.playbackmeta import episode_code, format_hms, stall_point, stall_resume_ms
 from lib.ui.uicommon import (
     CANCELLED,
     BaseWindow,
@@ -239,6 +239,20 @@ _BINGE_COUNTDOWN_SETTING = 'binge_countdown'
 _BINGE_COUNTDOWN_DEFAULT_SECONDS = 10
 _BINGE_COUNTDOWN_MIN_SECONDS = 3
 
+#: Stall recovery (`_recover_stalled_playback()`): Kodi announces a stream whose
+#: data stopped arriving as a natural end (`playbackmeta.STALL_SLACK_SECONDS`),
+#: so a stall is replayed from where it stopped instead of auto-playing the
+#: next episode. At most this many replays per playback...
+_MAX_STALL_RECOVERIES = 3
+
+#: ...and a replay that does not get at least this far past the previous
+#: replay's start has made no progress (the swarm is dead there, or the
+#: file's reported duration is wrong and it really ended): give up.
+_STALL_MIN_PROGRESS_MS = 30000
+
+#: strings.po id of the "Playback stalled at %s, buffering again" notice.
+_STALL_NOTICE_STRING_ID = 30674
+
 #: strings.po ids for the countdown dialog: the heading, and the
 #: '%s'/'%d'-parameterized "Playing <label> in <N> s" message, which
 #: `_binge_countdown()` re-formats on every tick because the remaining
@@ -282,6 +296,7 @@ class StreamsWindow(BaseWindow):
         self.video_id = None
         self.played = False
         self.played_pair = None
+        self.played_item_meta = None
         self.end_watcher = None
         #: True once close() has run - add_pairs()/set_loading() become
         #: silent no-ops from then on, so a straggling addon answering
@@ -357,6 +372,7 @@ class StreamsWindow(BaseWindow):
         self.video_id = video_id
         self.played = False
         self.played_pair = None
+        self.played_item_meta = None
         self.end_watcher = None
         self._closed = False
         self._pick_in_progress = False
@@ -884,6 +900,7 @@ class StreamsWindow(BaseWindow):
         ):
             self.played = True
             self.played_pair = (info, stream)
+            self.played_item_meta = item_meta
             self.close()  # no-op: on_ready above already closed this window
 
 
@@ -931,13 +948,20 @@ def new_playback_end_watcher():
         announced the player closed (`playback_finished`), which is the
         only signal that CVideoPlayer::CloseFile() has returned, and
         whether the stream failed to open at all (`open_failed`: an error
-        callback with no `onAVStarted()` since)."""
+        callback with no `onAVStarted()` since). `onPlayBackEnded()` is not
+        trusted blindly: Kodi also announces a stream whose data ran dry as
+        ended, which `_wait_for_playback_end()` tells apart by the position
+        and records in `stalled_at`."""
 
         def __init__(self):
             super().__init__()
             self.ended_naturally = False
             self.playback_finished = False
             self.open_failed = False
+            #: `(position_ms, duration_ms)` when `_wait_for_playback_end()`
+            #: judged an `onPlayBackEnded()` to be a stall (see `playbackmeta.
+            #: stall_point()`); None for a real end, a stop or an error.
+            self.stalled_at = None
 
         def onAVStarted(self):
             # A new item replaced one that was playing (Kodi calls the old
@@ -1056,7 +1080,9 @@ def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_ST
             # Nothing played, so nothing to binge into.
             return True, False
 
+        last_clock = None
         while player.isPlaying():
+            last_clock = _sample_playback_clock(player) or last_clock
             if monitor.waitForAbort(tick):
                 return False, False
             if take_ui_show_request():
@@ -1064,10 +1090,28 @@ def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_ST
                 return True, False
         if not _await_player_closed(player, monitor, tick):
             return False, False
-        return True, getattr(player, 'ended_naturally', False)
+        ended_naturally = getattr(player, 'ended_naturally', False)
+        stall = stall_point(*last_clock) if ended_naturally and last_clock else None
+        if stall is not None:
+            log('streamswindow: playback ended at %ds of %ds - a stall, not an end'
+                % (stall[0] // 1000, stall[1] // 1000), xbmc.LOGINFO)
+            player.stalled_at = stall
+            player.ended_naturally = ended_naturally = False
+        return True, ended_naturally
     except Exception as exc:  # noqa: BLE001 - a wait hiccup must never crash onClick()
         log('streamswindow: wait-for-playback-end failed: %r (treating as stop)' % (exc,), xbmc.LOGWARNING)
         return False, False
+
+
+def _sample_playback_clock(player):
+    """`(getTime(), getTotalTime())` in seconds while the video plays, or
+    None when either cannot be read (the injectable test fakes lack them; the
+    real ones raise once playback stopped) or the total is not known yet."""
+    try:
+        position, total = player.getTime(), player.getTotalTime()
+    except Exception:  # noqa: BLE001 - a sampling hiccup only costs stall detection
+        return None
+    return (position, total) if total and total > 0 else None
 
 
 def _await_player_closed(player, monitor, tick):
@@ -1602,6 +1646,82 @@ def _gather_stream_pairs(stype, sid, meta=None):
     return pairs, cancelled
 
 
+def _stall_replay(stream, stype, sid, item_meta, video_id):
+    """`replay(resume)` for `_recover_stalled_playback()`: the SAME stream
+    again through `play_direct()`, resuming at `resume`
+    (`(position_ms, duration_ms)`, which also tells the pre-buffer where to
+    buffer), with the same screen hand-off as the binge chain."""
+    def replay(resume):
+        from lib.ui.player import play_direct
+
+        return play_direct(
+            stream, stype, sid, item_meta=item_meta, on_ready=close_windows_for_playback,
+            video_id=video_id, resume=resume,
+        )
+    return replay
+
+
+def _recover_stalled_playback(watcher, ended_naturally, replay):
+    """Replay a stream whose playback `watcher` judged a stall instead of an
+    end; returns the `(proceed, ended_naturally)` of the playback that finally
+    ended (`_wait_for_playback_end()`'s contract). `watcher` is the one
+    `_wait_for_playback_end()` just returned for, `ended_naturally` its result,
+    and the caller has already let the player phase end.
+
+    Why: Kodi's cache read gives up after 10 s without data and the player
+    then announces `onPlayBackEnded()` - the same callback a finished file
+    produces - so a torrent whose data stops arriving (a resume point the
+    engine never fetched, a torrent the engine evicted while paused: kodi.log
+    "VideoPlayer: eof" at ~37% of the file) made `open_streams()` auto-play
+    the next episode. While `watcher.stalled_at` is set, this tells the user,
+    waits the same settle the binge chain waits between episodes, and
+    `replay((resume_ms, duration_ms))`s from a few seconds before the stall
+    with a fresh watcher built BEFORE the play (`new_playback_end_watcher()`).
+
+    Bounded: `_MAX_STALL_RECOVERIES` replays, and a replay must end at least
+    `_STALL_MIN_PROGRESS_MS` past where the previous one started, else the
+    data is not coming (or the duration is wrong) and retrying forever would
+    trap the user in the player phase. Giving up, or `replay()` returning
+    False (the re-buffer was cancelled or could not resolve), returns
+    `(True, False)`: the picker reopens and the next episode is never
+    auto-played. A real natural end after a recovery returns `(True, True)`,
+    so binge-watching continues as it always did. A monitor abort returns
+    `(False, False)` with the phase ended."""
+    import xbmc
+
+    from lib.ui.compat import L, log, notify
+
+    recoveries = 0
+    previous_resume_ms = None
+    while True:
+        stall = getattr(watcher, 'stalled_at', None)
+        if stall is None:
+            return True, ended_naturally
+        position_ms, duration_ms = stall
+        if recoveries >= _MAX_STALL_RECOVERIES:
+            log('streamswindow: stalled again at %ds after %d recoveries - giving up'
+                % (position_ms // 1000, recoveries), xbmc.LOGINFO)
+            return True, False
+        if previous_resume_ms is not None and position_ms < previous_resume_ms + _STALL_MIN_PROGRESS_MS:
+            log('streamswindow: stalled at %ds, no progress since the replay from %ds - giving up'
+                % (position_ms // 1000, previous_resume_ms // 1000), xbmc.LOGINFO)
+            return True, False
+        resume_ms = stall_resume_ms(position_ms)
+        notify(L(_STALL_NOTICE_STRING_ID) % format_hms(position_ms / 1000.0))
+        log('streamswindow: playback stalled at %ds of %ds - replaying from %ds'
+            % (position_ms // 1000, duration_ms // 1000, resume_ms // 1000), xbmc.LOGINFO)
+        watcher = new_playback_end_watcher()
+        if not replay((resume_ms, duration_ms)):
+            return True, False
+        recoveries += 1
+        previous_resume_ms = resume_ms
+        proceed, ended_naturally = _wait_for_playback_end(player=watcher)
+        if not proceed or xbmc.Monitor().waitForAbort(_REOPEN_SETTLE_SECONDS):
+            end_player_phase()
+            return False, False
+        end_player_phase()
+
+
 def _binge_label(video):
     """'S02E01 \u00b7 Title' - the same shape
     `lib.ui.detailwindow._episode_label()` already renders for the
@@ -1751,7 +1871,7 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
             if not proceed:
                 end_player_phase()
                 return False
-            if not ended_naturally:
+            if not ended_naturally and getattr(watcher, 'stalled_at', None) is None:
                 # The user stopped this auto-played episode instead of
                 # letting it end - stop the chain here, exactly like any
                 # other "nothing left to binge into" case above.
@@ -1763,6 +1883,16 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
             # Player gone and queue drained: the next episode's countdown is
             # a Rivulet screen again (see uicommon's "UI phases" notes).
             end_player_phase()
+            # A stalled episode is replayed, never skipped past; a recovery
+            # that gives up stops the chain like a stop does.
+            proceed, ended_naturally = _recover_stalled_playback(
+                watcher, ended_naturally,
+                _stall_replay(picked_stream, stype, candidate.get('id'), item_meta, candidate.get('id')),
+            )
+            if not proceed:
+                return False
+            if not ended_naturally:
+                return last_played
 
             current_video_id = candidate.get('id')
             binge_group = picked_info.get('binge_group')
@@ -2103,6 +2233,17 @@ def open_streams(stype, sid, poster=None, heading='', art=None, meta=None, video
             end_player_phase()
             return False
         end_player_phase()
+
+        # A stall Kodi announced as an end is replayed from where it stopped
+        # (_recover_stalled_playback()), never binged past; whatever it ends
+        # on is then judged like any other playback.
+        if win.played_pair:
+            proceed, ended_naturally = _recover_stalled_playback(
+                win.end_watcher, ended_naturally,
+                _stall_replay(win.played_pair[1], stype, sid, win.played_item_meta, video_id),
+            )
+            if not proceed:
+                return False
 
         # Binge-watching: try to auto-play straight through as many
         # consecutive "next episodes" as apply (see _try_binge_watch()'s

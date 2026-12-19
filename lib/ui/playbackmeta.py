@@ -165,6 +165,69 @@ def format_resume_clock(seconds):
     return '%d:%02d' % (minutes, secs)
 
 
+#: How far before the total a player's last sampled position may sit when
+#: Kodi reports `onPlayBackEnded()` and still count as a real end. Kodi's
+#: cache read gives up after 10 s without data (`CFileCache::Read` waits
+#: `WaitForData(1, 10s)`; `CCircularCache::WaitForData` returns 0, not a
+#: timeout code), `CDVDInputStreamFile` turns that 0 into EOF and VideoPlayer
+#: ends with "VideoPlayer: eof" - the very callback a finished file produces
+#: (kodi.log: eof at ~37% of a 4.26 GB torrent whose resume point had never
+#: been fetched). A real end is sampled within a tick or two of the total;
+#: a minute covers credits Kodi skips and a duration that is a little off.
+STALL_SLACK_SECONDS = 60.0
+
+#: How far before the stall point a recovery replay restarts, so the
+#: seconds that were being decoded when the data ran out are shown again.
+STALL_REWIND_SECONDS = 5.0
+
+
+def stall_point(position_s, total_s, slack_s=STALL_SLACK_SECONDS):
+    """`(position_ms, duration_ms)` when a playback Kodi announced as ended
+    actually stopped short of its end, else None.
+
+    `position_s`/`total_s` are the last `getTime()`/`getTotalTime()` samples
+    taken while the video still played (None when none could be taken). A
+    stall needs a known positive total and a position more than `slack_s`
+    before it; anything unreadable is "not a stall", so a player that cannot
+    be sampled keeps today's end-of-file behaviour."""
+    try:
+        position = float(position_s)
+        total = float(total_s)
+    except (TypeError, ValueError):
+        return None
+    if not (position >= 0.0 and total > 0.0) or total - position <= slack_s:
+        return None
+    return int(position * 1000), int(total * 1000)
+
+
+def stall_resume_ms(position_ms):
+    """Where a replay after a stall at `position_ms` restarts: a few seconds
+    earlier, never before the start."""
+    return max(0, int(position_ms - STALL_REWIND_SECONDS * 1000))
+
+
+def resume_window_start(file_length, position_ms, duration_ms, window_bytes):
+    """Byte offset a resume pre-buffer of `window_bytes` should start from,
+    or None when it cannot be estimated (unknown length or duration, nothing
+    to resume).
+
+    Assumes a constant bitrate: `file_length * position / duration`, backed
+    off by a quarter of the window so the data right before the resume point
+    (what Kodi's seek lands a keyframe earlier on) is warm too, and clamped
+    so the window stays inside the file."""
+    try:
+        length = int(file_length)
+        position = int(position_ms)
+        duration = int(duration_ms)
+        window = int(window_bytes)
+    except (TypeError, ValueError):
+        return None
+    if length <= 0 or position <= 0 or duration <= 0 or window <= 0:
+        return None
+    estimate = length * min(position, duration) // duration
+    return max(0, min(estimate - window // 4, length - window))
+
+
 def episode_label_from_id(video_id):
     """'S1E3' when `video_id` ends in ':season:episode', else ''.
 

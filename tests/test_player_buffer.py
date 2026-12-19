@@ -1236,7 +1236,7 @@ def test_resolve_starts_the_subtitle_lookup_before_the_torrent_prebuffer(kodi_st
     _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, kodi_stubs.player)
     _install_subtitle_fetch(monkeypatch, kodi_stubs.player, _ScriptedSubtitleFetch(['https://x/en.srt']), order)
 
-    def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None):
+    def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None, resume=None):
         order.append('prebuffer')
         return True, url, None
 
@@ -1272,9 +1272,14 @@ def test_resolve_waits_for_late_subtitles_under_the_dialog_then_attaches_them(ko
 class _SessionServer:
     def __init__(self):
         self.removed = []
+        self.stats = []
 
     def remove_engine(self, info_hash, timeout=None):
         self.removed.append(info_hash)
+
+    def torrent_stats(self, info_hash, file_idx=None, timeout=None):
+        self.stats.append((info_hash, file_idx, timeout))
+        return True
 
 
 class _SessionPin:
@@ -1292,7 +1297,7 @@ def test_cancel_after_prebuffer_ends_the_torrent_session(kodi_stubs, monkeypatch
     _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
     server, pin = _SessionServer(), _SessionPin()
 
-    def fake_prebuffer(_server, stream, url, dialog, monitor, item_meta=None):
+    def fake_prebuffer(_server, stream, url, dialog, monitor, item_meta=None, resume=None):
         player._register_session(server, INFO_HASH, pin)
         return True, url, None
 
@@ -1359,10 +1364,10 @@ def test_resolve_asks_to_resume_before_the_dialog_and_prebuffer(kodi_stubs, monk
     player = kodi_stubs.player
     order = []
     _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
-    monkeypatch.setattr(player, '_ask_resume_offset', lambda *a: order.append('resume') or 5000)
+    monkeypatch.setattr(player, '_ask_resume_point', lambda *a: order.append('resume') or (5000, 600000))
     monkeypatch.setattr(player, '_record_now_playing', lambda *a: order.append(('record', a[-1])))
 
-    def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None):
+    def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None, resume=None):
         order.append('prebuffer')
         return True, url, None
 
@@ -1524,3 +1529,200 @@ def test_extract_file_name_out_of_range_or_malformed_returns_none():
     assert playbackmeta.extract_file_name({'files': 'not-a-list'}, 0) is None
     assert playbackmeta.extract_file_name({}, 0) is None
     assert playbackmeta.extract_file_name(None, 0) is None
+
+
+# --- session lifetime: engine keep-alive polls, grace hold, pre-buffer claim ----
+
+
+class _InlineThread:
+    """`threading.Thread` stand-in that runs its target inside `start()`, so
+    `_watch_playback_end()`'s watcher can be driven deterministically."""
+
+    def __init__(self, target=None, name=None, daemon=None):
+        self._target = target
+
+    def start(self):
+        self._target()
+
+
+def _watch(player, monkeypatch):
+    monkeypatch.setattr(player.threading, 'Thread', _InlineThread)
+    player._watch_playback_end()
+
+
+class _IndexedPin(_SessionPin):
+    file_idx = 2
+
+
+def test_release_keeps_the_engine_while_the_same_torrent_is_being_prebuffered(kodi_stubs, monkeypatch):
+    """A re-pick's pre-buffer registers its session only when it ENDS; the old
+    session's release in between used to remove the engine under it."""
+    player = kodi_stubs.player
+    server, old_pin = _SessionServer(), _SessionPin()
+    player._register_session(server, INFO_HASH, old_pin)
+    script = _ServerScript(
+        create_engine_result={'files': [{'length': 50 * 1024 * 1024}]},
+        iter_front_attempts=[[DEFAULT_TARGET_BYTES]],
+    ).install(monkeypatch, player)
+    ended_during = []
+    monkeypatch.setattr(
+        player, '_poll_stats_best_effort',
+        lambda *a, **k: ended_during.append((player._end_session_if(old_pin), player._prebuffer_claimed(INFO_HASH))),
+    )
+
+    proceed, _url, _name = player._prebuffer_torrent(
+        script.build_class()('http://server'), _torrent_stream(fileIdx=0), 'http://server/x/0',
+        player.RivuletProgress(), _NullMonitor(),
+    )
+
+    assert proceed is True
+    assert ended_during == [(None, True)]
+    assert old_pin.stopped  # the pin always stops...
+    assert server.removed == []  # ...but the engine stays
+    assert player._prebuffer_claimed(INFO_HASH) is False  # claim released with the pre-buffer
+
+
+def test_the_prebuffer_claim_is_released_when_it_fails_or_is_cancelled(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    script = _ServerScript(create_engine_result={}).install(monkeypatch, player)
+    kodi_stubs.env.cancel = True
+
+    proceed, _url, _name = player._prebuffer_torrent(
+        script.build_class()('http://server'), _torrent_stream(fileIdx=0), 'http://server/x/0',
+        player.RivuletProgress(), _NullMonitor(),
+    )
+
+    assert proceed is False
+    assert player._prebuffer_claimed(INFO_HASH) is False
+
+
+def test_release_removes_the_engine_again_once_the_prebuffer_is_gone(kodi_stubs):
+    player = kodi_stubs.player
+    server, pin = _SessionServer(), _SessionPin()
+    player._register_session(server, INFO_HASH, pin)
+    player._claim_prebuffer(INFO_HASH)
+    player._claim_prebuffer(INFO_HASH)
+    player._unclaim_prebuffer(INFO_HASH)
+    assert player._prebuffer_claimed(INFO_HASH)  # two overlapping pre-buffers: one is still running
+    player._unclaim_prebuffer(INFO_HASH)
+
+    player._end_session_if(pin)
+
+    assert server.removed == [INFO_HASH]
+
+
+def test_the_watcher_polls_the_engine_every_minute_while_playing_then_holds_the_session_before_release(
+    kodi_stubs, monkeypatch,
+):
+    player = kodi_stubs.player
+    env = kodi_stubs.env
+    server, pin = _SessionServer(), _IndexedPin()
+    player._register_session(server, INFO_HASH, pin)
+    env.player_is_playing = lambda n: n <= 130  # a 130 s video, pauses included
+
+    _watch(player, monkeypatch)
+
+    assert server.stats == [(INFO_HASH, 2, player._ENGINE_STATS_TIMEOUT)] * 2  # at 60 s and 120 s
+    assert len(env.wait_calls) == 130 + int(player._SESSION_GRACE_SECONDS)
+    assert server.removed == [INFO_HASH]  # released only after the grace
+    assert pin.stopped
+    assert player._current_pin() is None
+
+
+def test_a_session_superseded_during_the_grace_is_left_to_its_successor(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    env = kodi_stubs.env
+    server, old_pin, new_pin = _SessionServer(), _SessionPin(), _SessionPin()
+    player._register_session(server, INFO_HASH, old_pin)
+    env.player_is_playing = lambda n: n <= 3
+    env.player_is_playing_calls = 0
+
+    def stall_replay(call_number):
+        if call_number == 10:  # 7 s after playback stopped: the replay's pre-buffer registered
+            player._register_session(server, INFO_HASH, new_pin)
+        return False
+
+    env.monitor_abort = stall_replay
+
+    _watch(player, monkeypatch)
+
+    assert server.removed == []  # the replayed torrent keeps what it downloaded
+    assert not new_pin.stopped
+    assert player._current_pin() is new_pin
+    assert len(env.wait_calls) == 10  # the watcher returned at once, not after the whole grace
+
+
+def test_a_kodi_shutdown_during_the_grace_releases_the_session_at_once(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    env = kodi_stubs.env
+    server, pin = _SessionServer(), _SessionPin()
+    player._register_session(server, INFO_HASH, pin)
+    env.player_is_playing = lambda n: n <= 3
+    env.monitor_abort = lambda n: n >= 6
+
+    _watch(player, monkeypatch)
+
+    assert server.removed == [INFO_HASH]
+    assert len(env.wait_calls) == 6
+
+
+def test_a_session_whose_playback_never_started_is_released_without_the_grace(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    env = kodi_stubs.env
+    server, pin = _SessionServer(), _SessionPin()
+    player._register_session(server, INFO_HASH, pin)
+    env.player_is_playing = False
+
+    _watch(player, monkeypatch)
+
+    assert server.removed == [INFO_HASH]
+    assert len(env.wait_calls) == int(player._PLAYBACK_START_WAIT_SECONDS)
+    assert server.stats == []
+
+
+def test_resolve_with_a_resume_point_skips_the_prompt_and_threads_it_to_the_prebuffer(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    env = kodi_stubs.env
+    _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
+    recorded = []
+    seen = []
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: recorded.append(a[-1]))
+
+    def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None, resume=None):
+        seen.append(resume)
+        return True, url, None
+
+    monkeypatch.setattr(player, '_prebuffer_torrent', fake_prebuffer)
+
+    played = player.play_direct(
+        {'infoHash': INFO_HASH, 'fileIdx': 0}, 'movie', 'tt98', resume=(2_651_400, 7_200_000),
+    )
+
+    assert played is True
+    assert env.dialog_yesno_prompts == []  # no resume prompt
+    assert seen == [(2_651_400, 7_200_000)]
+    assert recorded == [2_651_400]  # the service's onAVStarted seeks there
+
+
+def test_a_resume_point_chosen_in_the_prompt_reaches_the_prebuffer_with_its_duration(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
+    seen = []
+    monkeypatch.setattr(player, 'confirm', lambda *a: True)
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: None)
+
+    class _Store:
+        def get_progress(self, stype, sid, video_id):
+            return {'position_ms': 2_656_000, 'duration_ms': 7_200_000}
+
+    monkeypatch.setattr(player, 'get_store', lambda: _Store())
+
+    def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None, resume=None):
+        seen.append(resume)
+        return True, url, None
+
+    monkeypatch.setattr(player, '_prebuffer_torrent', fake_prebuffer)
+
+    assert player.play_direct({'infoHash': INFO_HASH, 'fileIdx': 0}, 'movie', 'tt99') is True
+
+    assert seen == [(2_656_000, 7_200_000)]
