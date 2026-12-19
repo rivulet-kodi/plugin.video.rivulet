@@ -301,6 +301,28 @@ def _maybe_resume_point(store, stype, sid, video_id):
     return position_ms, duration_ms
 
 
+def stored_position_ms(stype, sid, video_id, item_meta):
+    """The local progress position (ms) stored for what `play_direct()` was
+    given, or 0 when there is none or anything goes wrong. Keyed exactly like
+    `_ask_resume_point()` (`_content_id()` + `video_id`) but with no
+    prompt, no percent band and no setting: it is how stall recovery learns
+    where the user REALLY was when the sampled playback clock is not
+    trustworthy (the resume seek is made asynchronously by the service's
+    `onAVStarted`, so a playback that dies before or during that seek
+    samples ~0 s - kodi.log 00:16:12-00:17:20, an AVI whose demuxer open took
+    58 s, "VideoPlayer: eof" at 00:17:20 with AV never started).
+
+    Never lies high: the service writes the last real position (or the seek
+    target) on terminate, and a playback that never reached `onAVStarted`
+    leaves the previous value untouched. Never raises."""
+    try:
+        progress = get_store().get_progress(stype, _content_id(sid, item_meta), video_id)
+        return max(0, int((progress or {}).get('position_ms') or 0))
+    except Exception as exc:  # noqa: BLE001 - a broken local cache only costs the floor
+        log('player: stored position lookup failed for %s/%s: %r' % (stype, sid, exc), xbmc.LOGWARNING)
+        return 0
+
+
 def _content_id(sid, item_meta):
     """The id local progress is keyed on: `item_meta['meta']['id']` when
     present, else `sid`. For a series this is the show's own library id

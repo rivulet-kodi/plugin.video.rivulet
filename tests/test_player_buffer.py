@@ -1726,3 +1726,44 @@ def test_a_resume_point_chosen_in_the_prompt_reaches_the_prebuffer_with_its_dura
     assert player.play_direct({'infoHash': INFO_HASH, 'fileIdx': 0}, 'movie', 'tt99') is True
 
     assert seen == [(2_656_000, 7_200_000)]
+
+
+# --- stored_position_ms: the prompt-free progress lookup stall recovery uses ----
+
+
+def test_stored_position_is_keyed_on_the_show_id_and_episode_and_needs_no_prompt(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    asked = []
+
+    class _Store:
+        def get_progress(self, stype, sid, video_id):
+            asked.append((stype, sid, video_id))
+            return {'position_ms': 2_656_685, 'duration_ms': 7_200_000}
+
+    monkeypatch.setattr(player, 'get_store', lambda: _Store())
+
+    position = player.stored_position_ms('series', 'pickerid', 's1e3', {'meta': {'id': 'tt1'}})
+
+    assert position == 2_656_685
+    assert asked == [('series', 'tt1', 's1e3')]
+    assert kodi_stubs.env.dialog_yesno_prompts == []
+
+
+def test_stored_position_is_zero_without_progress_or_when_the_store_breaks(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+
+    class _Empty:
+        def get_progress(self, *args):
+            return None
+
+    class _Broken:
+        def get_progress(self, *args):
+            raise RuntimeError('corrupt cache')
+
+    class _NoPosition:
+        def get_progress(self, *args):
+            return {'position_ms': None, 'duration_ms': 100}
+
+    for store in (_Empty(), _Broken(), _NoPosition()):
+        monkeypatch.setattr(player, 'get_store', lambda store=store: store)
+        assert player.stored_position_ms('movie', 'tt1', None, None) == 0

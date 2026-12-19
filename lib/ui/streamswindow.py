@@ -1646,11 +1646,15 @@ def _gather_stream_pairs(stype, sid, meta=None):
     return pairs, cancelled
 
 
-def _stall_replay(stream, stype, sid, item_meta, video_id):
-    """`replay(resume)` for `_recover_stalled_playback()`: the SAME stream
-    again through `play_direct()`, resuming at `resume`
-    (`(position_ms, duration_ms)`, which also tells the pre-buffer where to
-    buffer), with the same screen hand-off as the binge chain."""
+def _stall_hooks(stream, stype, sid, item_meta, video_id):
+    """`(replay, floor_ms)` for `_recover_stalled_playback()`.
+
+    `replay(resume)` plays the SAME stream again through `play_direct()`,
+    resuming at `resume` (`(position_ms, duration_ms)`, which also tells the
+    pre-buffer where to buffer), with the same screen hand-off as the binge
+    chain. `floor_ms()` is the locally stored progress position of that video
+    (0 when unknown), read fresh on each call: the sampled playback clock
+    cannot be trusted below it (see `_recover_stalled_playback()`)."""
     def replay(resume):
         from lib.ui.player import play_direct
 
@@ -1658,10 +1662,16 @@ def _stall_replay(stream, stype, sid, item_meta, video_id):
             stream, stype, sid, item_meta=item_meta, on_ready=close_windows_for_playback,
             video_id=video_id, resume=resume,
         )
-    return replay
+
+    def floor_ms():
+        from lib.ui.player import stored_position_ms
+
+        return stored_position_ms(stype, sid, video_id, item_meta)
+
+    return replay, floor_ms
 
 
-def _recover_stalled_playback(watcher, ended_naturally, replay):
+def _recover_stalled_playback(watcher, ended_naturally, replay, floor_ms):
     """Replay a stream whose playback `watcher` judged a stall instead of an
     end; returns the `(proceed, ended_naturally)` of the playback that finally
     ended (`_wait_for_playback_end()`'s contract). `watcher` is the one
@@ -1677,6 +1687,18 @@ def _recover_stalled_playback(watcher, ended_naturally, replay):
     waits the same settle the binge chain waits between episodes, and
     `replay((resume_ms, duration_ms))`s from a few seconds before the stall
     with a fresh watcher built BEFORE the play (`new_playback_end_watcher()`).
+
+    The position recovered from is `max(sampled stall position, floor_ms())`.
+    The resume seek is made asynchronously by the service's `onAVStarted`, so
+    a playback that dies before AV starts (or whose seek is what starves)
+    samples ~0 s with the total already known: kodi.log 00:16:12-00:17:20, an
+    AVI torrent whose demuxer open took 58 s (its idx1 index sits at the file
+    end), streams open at 00:17:10, "VideoPlayer: eof" at 00:17:20, AV never
+    started. Replaying from that 0 would pre-buffer the front, play from the
+    start, throw the saved point away and let the service's progress writes
+    overwrite it. `floor_ms()` is the stored progress, which the service only
+    ever writes from a real position or a seek target, so it is never past
+    where the user truly is. The bounds below apply to the adjusted position.
 
     Bounded: `_MAX_STALL_RECOVERIES` replays, and a replay must end at least
     `_STALL_MIN_PROGRESS_MS` past where the previous one started, else the
@@ -1698,6 +1720,7 @@ def _recover_stalled_playback(watcher, ended_naturally, replay):
         if stall is None:
             return True, ended_naturally
         position_ms, duration_ms = stall
+        position_ms = min(max(position_ms, floor_ms()), duration_ms)
         if recoveries >= _MAX_STALL_RECOVERIES:
             log('streamswindow: stalled again at %ds after %d recoveries - giving up'
                 % (position_ms // 1000, recoveries), xbmc.LOGINFO)
@@ -1887,7 +1910,7 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
             # that gives up stops the chain like a stop does.
             proceed, ended_naturally = _recover_stalled_playback(
                 watcher, ended_naturally,
-                _stall_replay(picked_stream, stype, candidate.get('id'), item_meta, candidate.get('id')),
+                *_stall_hooks(picked_stream, stype, candidate.get('id'), item_meta, candidate.get('id')),
             )
             if not proceed:
                 return False
@@ -2240,7 +2263,7 @@ def open_streams(stype, sid, poster=None, heading='', art=None, meta=None, video
         if win.played_pair:
             proceed, ended_naturally = _recover_stalled_playback(
                 win.end_watcher, ended_naturally,
-                _stall_replay(win.played_pair[1], stype, sid, win.played_item_meta, video_id),
+                *_stall_hooks(win.played_pair[1], stype, sid, win.played_item_meta, video_id),
             )
             if not proceed:
                 return False

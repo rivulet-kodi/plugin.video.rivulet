@@ -1835,6 +1835,7 @@ class _StallScript:
         self.replays = []
         self.waited = []
         self.replay_result = replay_result
+        self.floor = 0  # the stored progress position, ms
         sw = ctx.streamswindow
 
         class Watcher:
@@ -1859,13 +1860,16 @@ class _StallScript:
         self.replays.append(resume)
         return self.replay_result
 
+    def floor_ms(self):
+        return self.floor
+
 
 def test_a_stall_is_replayed_from_a_few_seconds_before_it_with_the_duration(load_streamswindow, monkeypatch):
     ctx = load_streamswindow()
     sw = ctx.streamswindow
     script = _StallScript(ctx, monkeypatch, [(None, True)])  # the replay plays through
 
-    result = sw._recover_stalled_playback(script.Watcher((2656400, 7200000), False), False, script.replay)
+    result = sw._recover_stalled_playback(script.Watcher((2656400, 7200000), False), False, script.replay, script.floor_ms)
 
     assert result == (True, True)  # a real natural end after recovery: binge-watching carries on
     assert script.replays == [(2651400, 7200000)]
@@ -1877,7 +1881,7 @@ def test_a_stall_that_is_stopped_after_the_replay_is_not_a_natural_end(load_stre
     script = _StallScript(ctx, monkeypatch, [(None, False)])
 
     result = ctx.streamswindow._recover_stalled_playback(
-        script.Watcher((600000, 3000000), False), False, script.replay,
+        script.Watcher((600000, 3000000), False), False, script.replay, script.floor_ms,
     )
 
     assert result == (True, False)
@@ -1887,8 +1891,8 @@ def test_no_stall_means_no_replay_and_the_end_is_passed_through(load_streamswind
     ctx = load_streamswindow()
     script = _StallScript(ctx, monkeypatch, [])
 
-    assert ctx.streamswindow._recover_stalled_playback(script.Watcher(None, True), True, script.replay) == (True, True)
-    assert ctx.streamswindow._recover_stalled_playback(script.Watcher(None, False), False, script.replay) == (
+    assert ctx.streamswindow._recover_stalled_playback(script.Watcher(None, True), True, script.replay, script.floor_ms) == (True, True)
+    assert ctx.streamswindow._recover_stalled_playback(script.Watcher(None, False), False, script.replay, script.floor_ms) == (
         True, False,
     )
     assert script.replays == []
@@ -1903,7 +1907,7 @@ def test_recovery_gives_up_after_three_replays_and_never_reports_a_natural_end(l
     ])
 
     result = ctx.streamswindow._recover_stalled_playback(
-        script.Watcher((600000, 3000000), False), False, script.replay,
+        script.Watcher((600000, 3000000), False), False, script.replay, script.floor_ms,
     )
 
     assert result == (True, False)
@@ -1917,7 +1921,7 @@ def test_recovery_gives_up_when_a_replay_does_not_get_30_seconds_past_where_it_s
     script = _StallScript(ctx, monkeypatch, [((620000, 3000000), False)])  # replayed from 595 s, died at 620 s
 
     result = ctx.streamswindow._recover_stalled_playback(
-        script.Watcher((600000, 3000000), False), False, script.replay,
+        script.Watcher((600000, 3000000), False), False, script.replay, script.floor_ms,
     )
 
     assert result == (True, False)
@@ -1929,7 +1933,7 @@ def test_recovery_continues_when_a_replay_got_exactly_30_seconds_further(load_st
     script = _StallScript(ctx, monkeypatch, [((625000, 3000000), False), (None, True)])
 
     result = ctx.streamswindow._recover_stalled_playback(
-        script.Watcher((600000, 3000000), False), False, script.replay,
+        script.Watcher((600000, 3000000), False), False, script.replay, script.floor_ms,
     )
 
     assert result == (True, True)
@@ -1941,7 +1945,7 @@ def test_a_cancelled_rebuffer_ends_the_recovery_without_a_natural_end(load_strea
     script = _StallScript(ctx, monkeypatch, [(None, True)], replay_result=False)
 
     result = ctx.streamswindow._recover_stalled_playback(
-        script.Watcher((600000, 3000000), False), False, script.replay,
+        script.Watcher((600000, 3000000), False), False, script.replay, script.floor_ms,
     )
 
     assert result == (True, False)
@@ -1954,7 +1958,7 @@ def test_a_monitor_abort_during_a_replay_ends_the_recovery_and_the_player_phase(
     ctx.uicommon.begin_player_phase()
 
     result = ctx.streamswindow._recover_stalled_playback(
-        script.Watcher((600000, 3000000), False), False, script.replay,
+        script.Watcher((600000, 3000000), False), False, script.replay, script.floor_ms,
     )
 
     assert result == (False, False)
@@ -2070,3 +2074,60 @@ def test_a_stall_in_an_auto_played_episode_is_replayed_and_ends_the_binge_chain_
     assert play_direct_calls == [('s1e2', None), ('s1e2', (595000, 7200000))]
     assert start_calls == ['s1e1', 's1e2']  # the picker reopens for the episode that stalled
     assert [call[2] for call in client.calls] == ['s1e1', 's1e2']  # episode 3 was never fetched
+
+
+def test_a_stall_sampled_before_the_resume_seek_replays_from_the_stored_progress_not_from_zero(
+    load_streamswindow, monkeypatch,
+):
+    """kodi.log 00:16:12-00:17:20: the demuxer open took 58 s, AV never started
+    (so the service never seeked) and the clock still read 0 at the false end."""
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [(None, True)])
+    script.floor = 2656685
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((0, 7200000), False), False, script.replay, script.floor_ms,
+    )
+
+    assert result == (True, True)
+    assert script.replays == [(2651685, 7200000)]
+    assert ctx.env.notifications[-1][1] == 'Playback stalled at 0:44:16, buffering again'
+
+
+def test_the_stored_progress_never_pulls_a_later_stall_point_back(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [(None, True)])
+    script.floor = 600000
+
+    ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((2656400, 7200000), False), False, script.replay, script.floor_ms,
+    )
+
+    assert script.replays == [(2651400, 7200000)]
+
+
+def test_a_stored_position_past_the_duration_is_clamped_to_it(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [(None, True)])
+    script.floor = 9_000_000
+
+    ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((0, 7200000), False), False, script.replay, script.floor_ms,
+    )
+
+    assert script.replays == [(7195000, 7200000)]
+
+
+def test_the_no_progress_rule_judges_the_adjusted_position(load_streamswindow, monkeypatch):
+    """The seek never happens again either: the replay dies at 0 s with the stored
+    point unchanged, so it is no progress past the replay's start and recovery stops."""
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [((0, 7200000), False)])
+    script.floor = 2656685
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((0, 7200000), False), False, script.replay, script.floor_ms,
+    )
+
+    assert result == (True, False)
+    assert script.replays == [(2651685, 7200000)]
