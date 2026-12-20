@@ -1619,3 +1619,7 @@ msgstr "Non ordinare"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "Riproduzione bloccata a %s, nuovo buffering in corso"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "Questo profilo non può modificare gli add-on dell'account"

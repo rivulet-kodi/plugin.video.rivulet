@@ -50,6 +50,7 @@ class _FakeStore:
         self.removed = []
         self.disable_calls = []
         self.move_calls = []
+        self.auth = None
 
     def get_addons(self):
         return self.addons
@@ -90,7 +91,7 @@ class _FakeStore:
         self.addons.insert(target, self.addons.pop(index))
 
     def get_auth(self):
-        return None
+        return self.auth
 
 
 class _FakeAddonClient:
@@ -1127,3 +1128,66 @@ def test_typed_phone_link_confirms_host_before_install_and_sync(load_addonswindo
     assert bool(store.installed) is approved and bool(synced) is approved
     assert len(confirms) == 1 and confirms[0][0] == 'STR30342'
     assert confirms[0][1] == 'Addon\nhost.example'
+
+
+_LOCKED_AUTH = {
+    'authKey': 'k',
+    'user': {'_id': 'u1', 'premium_prefs': {'userProfiles': {'u1': {'canManageAddons': False}}}},
+}
+
+
+def test_remove_refused_for_profile_that_cannot_manage_addons(load_addonswindow, monkeypatch):
+    """stremio-core refuses UninstallAddon for such a profile: the local
+    store must stay untouched, not lose the addon until the next pull."""
+    descriptor = _descriptor()
+    ctx = load_addonswindow()
+    _stub_choose(monkeypatch, ctx, 1)
+    _stub_confirm(monkeypatch, ctx, True)
+    store = _FakeStore(addons=[descriptor])
+    store.auth = _LOCKED_AUTH
+    _wire_store(ctx.addonswindow, store)
+    win = _make_window(ctx.addonswindow)
+    win.onInit()
+    win.getControl(ctx.addonswindow.LIST).selected_index = 1
+
+    win.onClick(ctx.addonswindow.LIST)
+
+    assert store.removed == []
+    assert store.addons == [descriptor]
+    assert ctx.env.notifications == [('Rivulet', 'STR30675', 'info', 4000)]
+
+
+def test_install_refused_for_profile_that_cannot_manage_addons(load_addonswindow, monkeypatch):
+    url = 'https://new.example/manifest.json'
+    ctx = load_addonswindow(dialog_inputs=[url])
+    _stub_confirm(monkeypatch, ctx, True)
+    store = _FakeStore()
+    store.auth = _LOCKED_AUTH
+    manifest = {'id': 'org.new', 'name': 'New Addon', 'version': '1.0'}
+    _wire_store(ctx.addonswindow, store)
+    _wire_client(ctx.addonswindow, _FakeAddonClient(manifest_result=manifest))
+    _stub_choose(monkeypatch, ctx, 1)
+    win = _make_window(ctx.addonswindow)
+    win.onInit()
+
+    win.onClick(ctx.addonswindow.LIST)
+
+    assert store.installed == []
+    assert store.addons == []
+    assert ctx.env.notifications == [('Rivulet', 'STR30675', 'info', 4000)]
+
+
+def test_move_refused_for_profile_that_cannot_manage_addons(load_addonswindow, monkeypatch):
+    first, second = _descriptor('https://a.example/manifest.json'), _descriptor('https://b.example/manifest.json', name='B')
+    ctx = load_addonswindow()
+    store = _FakeStore(addons=[first, second])
+    store.auth = _LOCKED_AUTH
+    _wire_store(ctx.addonswindow, store)
+    win = _make_window(ctx.addonswindow)
+    win.onInit()
+
+    win._move(second, -1)
+
+    assert store.move_calls == []
+    assert store.addons == [first, second]
+    assert ctx.env.notifications == [('Rivulet', 'STR30675', 'info', 4000)]

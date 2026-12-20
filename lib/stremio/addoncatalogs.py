@@ -66,6 +66,7 @@ from lib.stremio.addons import (
     validate_transport_url,
 )
 from lib.stremio.fanout import map_bounded
+from lib.stremio.hints import manifest_hint
 
 #: `descriptor_state()` outcomes - see its docstring for what each means.
 STATE_INSTALLED = 'installed'
@@ -414,6 +415,6 @@ def descriptor_state(descriptor, installed_addons):
             return STATE_UPDATE_AVAILABLE
         return STATE_INSTALLED
 
-    if (manifest.get('behaviorHints') or {}).get('configurationRequired'):
+    if manifest_hint(manifest, 'configurationRequired'):
         return STATE_NEEDS_CONFIGURATION
     return STATE_INSTALLABLE

@@ -6,7 +6,7 @@
 Turns Stream protocol objects (stremio-protocol-spec.md #3, stremio-core
 src/types/resource/stream.rs StreamSource) into URLs playable against a
 local rivulet-engine instance, mirroring stremio-core's Stream::convert
-(stream.rs:234-604) for every source kind that endpoint recognizes:
+(stream.rs:310-679 @ 0.71.2/5cddc90a) for every source kind that endpoint recognizes:
 
 - Torrent (infoHash/fileIdx/announce-or-sources) -> GET {server}/{infoHash}/{fileIdx}
   with repeated `tr=` tracker query params. Confirmed against server-go's
@@ -43,11 +43,11 @@ local rivulet-engine instance, mirroring stremio-core's Stream::convert
   GET {server}/ftp/{filename}?lz=<payload>, where <payload> is
   `lib.stremio.lzstring.compress_to_encoded_uri_component()` of the
   request JSON body - mirroring stream.rs's Rar/Zip/Zip7/Tgz/Tar/Nzb
-  `StreamSource::convert()` branches (stream.rs:240-437) and
-  `ftp_url_handler` (stream.rs:186-214). See `_archive_create_url`,
+  `StreamSource::convert()` branches (stream.rs:316-522) and
+  `ftp_url_handler` (stream.rs:262-290). See `_archive_create_url`,
   `_resolve_nzb_stream` and `_ftp_create_url` below.
 - `externalUrl`/`playerFrameUrl` (`StreamSource::External`/`PlayerFrame`,
-  stream.rs:818-835) raise `UnsupportedStreamError`: stremio-core
+  stream.rs:964-975) raise `UnsupportedStreamError`: stremio-core
   recognizes these, but neither is a URL Kodi's player can ever open (an
   external app deep-link and an embeddable iframe player, respectively)
   - distinct from returning None ("we don't understand this stream" /
@@ -137,7 +137,7 @@ _BASE32_HASH_LENGTH = 32
 _INFO_HASH_BYTES = 20
 
 #: Archive `StreamSource` variants stremio-core recognizes (stream.rs:
-#: 738-792), keyed by the Stream protocol field carrying their URL list,
+#: 886-951), keyed by the Stream protocol field carrying their URL list,
 #: mapped to the `/{kind}/create` path segment rivulet-engine exposes
 #: for each.
 _ARCHIVE_KIND_BY_KEY = {
@@ -243,7 +243,7 @@ def _redact_error_url(base_url, url):
 
 def normalize_info_hash(value):
     """Normalize a torrent info hash to the 40-char lowercase hex string
-    rivulet-engine's URL paths require (`hex::encode`, stream.rs:545).
+    rivulet-engine's URL paths require (`hex::encode`, stream.rs:616).
 
     Accepts the 40-char hex form OR a magnet's 32-char RFC 4648 Base32
     form (BEP 0003 permits either encoding for a magnet's `xt=urn:btih:`
@@ -313,7 +313,7 @@ def normalize_trackers(values):
 def stream_trackers(stream):
     """The raw tracker list of a torrent Stream object: `announce`, falling
     back to `sources` when absent - stremio-core deserializes torrent
-    trackers with `#[serde(alias = "sources")]` (stream.rs:812), and
+    trackers with `#[serde(alias = "sources")]` (stream.rs:957), and
     Torrentio/AIOStreams-style addons ship them under `sources` (e.g.
     "tracker:udp://host:port/announce", "dht:<hash>"). Feed the result to
     `normalize_trackers()` (every URL builder here does) before use.
@@ -348,14 +348,14 @@ def _clean_file_idx(value):
 def _is_ftp_url(value):
     """True if `value` is a string with an `ftp://`/`ftps://` scheme -
     stremio-core proxies both the same way (`Stream::ftp_url_handler`
-    matches scheme "ftp" or "ftps", stream.rs:187-188).
+    matches scheme "ftp" or "ftps", stream.rs:264-285).
     """
     return isinstance(value, str) and (value.startswith('ftp://') or value.startswith('ftps://'))
 
 
 def _ftp_filename(url):
     """Last non-empty path segment of `url`, or None if it has none -
-    mirrors `Stream::ftp_filename` (stream.rs:169-176), which upstream
+    mirrors `Stream::ftp_filename` (stream.rs:245-260), which upstream
     uses as the `/ftp/{filename}` path segment. Upstream raises an
     `EnvError` when there's no path segment to use; this addon just
     treats that url as unusable.
@@ -422,10 +422,10 @@ class RangeNotSatisfiableError(ServerError):
 class UnsupportedStreamError(ServerError):
     """Raised by `resolve_stream()` for a Stream source kind stremio-core
     itself recognizes but that can never be handed to Kodi's player:
-    `externalUrl` (`StreamSource::External`, stream.rs:826-835 - meant
+    `externalUrl` (`StreamSource::External`, stream.rs:971-980 - meant
     to be opened by a native app or deep link, e.g. a torrent client or
     a platform store listing) and `playerFrameUrl`
-    (`StreamSource::PlayerFrame`, stream.rs:818-821 - an embeddable
+    (`StreamSource::PlayerFrame`, stream.rs:964-966 - an embeddable
     IFRAME player, not a media URL at all); and, since a Stream dict is
     untrusted addon data, an empty/relative/malformed `url` field or one
     outside `_DIRECT_URL_SCHEMES` (a Kodi control/local scheme such as
@@ -538,7 +538,7 @@ class ServerClient:
 
     def _magnet_to_torrent_url(self, magnet):
         """Parse `magnet:?dn=...&xt=urn:btih:<hash>&tr=...` (the exact shape
-        stremio-core's build_magnet_uri produces, stream.rs:1036-1071) back
+        stremio-core's build_magnet_uri produces, stream.rs:1182-1202) back
         into a torrent_url(), or None if it has no usable btih info hash.
         """
         try:
@@ -724,8 +724,8 @@ class ServerClient:
         `{base}/ftp/{filename}?lz=<payload>` form rivulet-engine
         actually fetches - Kodi (like most HTTP clients) can't open an
         `ftp://` URL directly (`Stream::ftp_url_handler`, stream.rs:
-        186-214). `filename` is the url's last path segment
-        (`Stream::ftp_filename`, stream.rs:169-176); returns None if
+        262-290). `filename` is the url's last path segment
+        (`Stream::ftp_filename`, stream.rs:245-260); returns None if
         there isn't one to use (mirrors upstream's
         `EnvError::Other("Ftp(s) filepath is missing in the url")`).
         """
@@ -738,15 +738,15 @@ class ServerClient:
         """Build `{base}/{kind}/create/{key}?lz=<payload>` for an archive
         stream source (`kind` one of 'rar'/'zip'/'7zip'/'tgz'/'tar' -
         stream.rs's Rar/Zip/Zip7/Tgz/Tar `StreamSource::convert()`
-        branches, stream.rs:240-403, identical but for the path
+        branches, stream.rs:316-484, identical but for the path
         segment).
 
         `raw_urls` is the Stream protocol's own wire shape for e.g.
         `rarUrls` - a list of `[url]`/`[url, bytes]` pairs
-        (`ArchiveUrlShort`, stream.rs:885-899), passed straight through
+        (`ArchiveUrlShort`, stream.rs:1042-1045), passed straight through
         rather than converted to an `{"url":..., "bytes":...}` object:
         stream.rs's own doctest for `ArchiveUrl`'s `Serialize` impl
-        (stream.rs:838-852) proves the OUTGOING `/…/create` request
+        (stream.rs:1033-1040) proves the OUTGOING `/…/create` request
         re-serializes each entry back to that same array form, since
         `ArchiveStreamBody.urls: Vec<ArchiveUrl>` and `ArchiveUrl`
         always (de)serializes via `ArchiveUrlShort` in both directions
@@ -754,7 +754,7 @@ class ServerClient:
 
         A nested `ftp://`/`ftps://` member url is itself rewritten
         through `/ftp/{filename}` first (`archive_urls_with_ftp_proxy`,
-        stream.rs:216-230) - its `bytes` size (if any) is kept as given,
+        stream.rs:292-306) - its `bytes` size (if any) is kept as given,
         only the url changes. Returns None if there are no usable
         entries left (mirrors upstream's `if urls.is_empty() { return
         Err(...) }`) or a nested ftp url can't be proxied (no filename
@@ -785,8 +785,8 @@ class ServerClient:
 
     def _resolve_nzb_stream(self, stream):
         """Build `{base}/nzb/create/{key}?lz=<payload>` for an Nzb stream
-        source (`StreamSource::Nzb`, stream.rs:793-804 - `convert()`
-        branch stream.rs:404-437). Supports both the single-url
+        source (`StreamSource::Nzb`, stream.rs:938-951 - `convert()`
+        branch stream.rs:486-522). Supports both the single-url
         `nzbUrl` field and the newer multi-url `nzbUrls` array (upstream
         cb2d5d0c, 2026-03-10); either or both may be present. `servers`
         (Usenet server URLs) are required - an Nzb stream with none can
@@ -850,7 +850,7 @@ class ServerClient:
           to UNKNOWN_FILE_IDX (-1), matching stremio-core, NOT 0.
           Trackers come from `announce`, falling back to `sources` when
           absent (`stream_trackers()`) - stremio-core deserializes torrent
-          trackers with `#[serde(alias = "sources")]` (stream.rs:812), and
+          trackers with `#[serde(alias = "sources")]` (stream.rs:957), and
           Torrentio/AIOStreams-style addons ship them under `sources`
           (e.g. "tracker:udp://host:port/announce", "dht:<hash>").
           `normalize_trackers()` strips the "tracker:" wrapper and drops

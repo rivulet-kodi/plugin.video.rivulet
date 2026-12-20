@@ -1619,3 +1619,7 @@ msgstr "不排序"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "播放在 %s 处停滞，正在重新缓冲"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "此用户档案无法更改账户附加组件"

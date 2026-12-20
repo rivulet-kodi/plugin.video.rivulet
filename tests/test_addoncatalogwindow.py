@@ -229,7 +229,7 @@ class _FakeStore:
         self.addons.append({'transportUrl': transport_url, 'manifest': manifest, 'flags': {}})
 
     def get_auth(self):
-        return None
+        return getattr(self, 'auth', None)
 
 
 class _FakeClient:
@@ -1143,3 +1143,24 @@ def test_typed_phone_link_confirms_host_before_install_and_sync(load_addoncatalo
     assert bool(store.installed) is approved and bool(synced) is approved
     assert len(confirms) == 1 and confirms[0][0] == 'STR30342'
     assert confirms[0][1] == 'Addon\nhost.example'
+
+
+def test_onclick_installable_entry_refused_for_profile_that_cannot_manage_addons(load_addoncatalogwindow, monkeypatch):
+    ctx = load_addoncatalogwindow()
+    store = _FakeStore(addons=[_source_addon()])
+    store.auth = {
+        'authKey': 'k',
+        'user': {'_id': 'u1', 'premium_prefs': {'userProfiles': {'u1': {'canManageAddons': False}}}},
+    }
+    client = _FakeClient(session=FakeSession(responses=[FakeResponse(CATALOG_ENVELOPE), FakeResponse(CATALOG_ENVELOPE)]))
+    _wire_store(ctx.addoncatalogwindow, store)
+    _wire_client(ctx.addoncatalogwindow, client)
+    monkeypatch.setattr(ctx.dialogs, 'confirm', lambda *a, **k: True)
+
+    win = _make_window(ctx.addoncatalogwindow)
+    win.onInit()
+    _select_position(win, ctx.addoncatalogwindow, '0')
+    win.onClick(ctx.addoncatalogwindow.LIST)
+
+    assert store.installed == []
+    assert ('Rivulet', 'STR30675', 'info', 4000) in ctx.env.notifications

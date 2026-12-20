@@ -1619,3 +1619,7 @@ msgstr "Не сортировать"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "Воспроизведение остановилось на %s, идёт повторная буферизация"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "Этот профиль не может изменять дополнения аккаунта"

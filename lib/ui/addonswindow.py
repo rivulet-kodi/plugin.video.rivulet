@@ -161,6 +161,10 @@ class AddonsWindow(BaseWindow):
         from lib.ui.uicommon import confirm_addon_install, fetch_and_validate_addon
 
         # Paste the link on a phone; the keyboard is the second choice.
+        from lib.ui.views import refuse_addon_change
+
+        if refuse_addon_change(self.store):
+            return
         url = ask_addon_url(L(30010))
         if not url:
             return
@@ -203,6 +207,11 @@ class AddonsWindow(BaseWindow):
         flags = descriptor.get('flags') or {}
         if flags.get('protected'):
             notify(L(_PROTECTED_MESSAGE_STRING_ID))
+            return
+
+        from lib.ui.views import refuse_addon_change
+
+        if refuse_addon_change(self.store):
             return
 
         if not dialogs.confirm(L(30011), manifest.get('name', '?'), xbmc.getLocalizedString(107), xbmc.getLocalizedString(106)):
@@ -276,8 +285,10 @@ class AddonsWindow(BaseWindow):
         the in-memory list, so it is still coherent as-is.
         """
         from lib.ui.compat import L, notify
-        from lib.ui.views import _sync_addons_if_logged_in
+        from lib.ui.views import _sync_addons_if_logged_in, refuse_addon_change
 
+        if refuse_addon_change(self.store):
+            return
         transport_url = descriptor.get('transportUrl')
         try:
             if not self._guard_mutation(lambda: self.store.move_addon(transport_url, delta)):

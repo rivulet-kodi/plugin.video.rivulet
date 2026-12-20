@@ -1619,3 +1619,7 @@ msgstr "並べ替えない"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "%s で再生が停止しました。再度バッファリングしています"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "このプロファイルはアカウントのアドオンを変更できません"

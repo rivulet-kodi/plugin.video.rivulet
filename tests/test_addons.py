@@ -1093,7 +1093,8 @@ def test_catalog_without_placeholders_is_returned_untouched():
     client = AddonClient()
     client.session = FakeSession(responses=[_json_response({'metas': real})])
 
-    assert client.catalog('https://addon.example/manifest.json', 'movie', 'top') == _typed(real)
+    # Non-dict items are skipped like upstream `VecSkipError`.
+    assert client.catalog('https://addon.example/manifest.json', 'movie', 'top') == _typed([real[0], real[2]])
 
 
 def test_a_preview_keeps_its_own_type():
@@ -1226,3 +1227,11 @@ def test_addon_client_substituted_session_is_used_from_worker_threads():
     thread.join()
 
     assert seen == [client.session]
+
+
+def test_get_field_drops_non_dict_list_items_like_vec_skip_error():
+    client = AddonClient()
+    client.session = FakeSession(
+        responses=[_json_response({"metas": [{"id": "a"}, "junk", None, 3, {"id": "b"}]})]
+    )
+    assert client._get_field(MANIFEST_URL, "metas", "list") == [{"id": "a"}, {"id": "b"}]

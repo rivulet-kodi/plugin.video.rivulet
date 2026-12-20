@@ -576,6 +576,10 @@ class AddonCatalogWindow(BaseWindow):
         from lib.ui import dialogs
         from lib.ui.compat import L, log, notify
         from lib.ui.uicommon import escape_label
+        from lib.ui.views import refuse_addon_change
+
+        if refuse_addon_change(self.store):
+            return
 
         manifest = descriptor.get('manifest') or {}
         raw_url = descriptor.get('transportUrl')
@@ -611,6 +615,10 @@ class AddonCatalogWindow(BaseWindow):
         from lib.ui.compat import L, notify
         from lib.ui.pairwindow import ask_addon_url
         from lib.ui.uicommon import confirm_addon_install, escape_label, fetch_and_validate_addon
+        from lib.ui.views import refuse_addon_change
+
+        if refuse_addon_change(self.store):
+            return
 
         manifest = descriptor.get('manifest') or {}
         transport_url = descriptor.get('transportUrl') or ''
