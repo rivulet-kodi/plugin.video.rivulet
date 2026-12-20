@@ -268,3 +268,31 @@ def set_all_watched(serialized, video_ids, watched=True):
     for video_id in video_ids:
         field.set_video(video_id, watched)
     return field.serialize()
+
+
+def set_video_watched(serialized, video_ids, video_id, watched=True):
+    """Return the new ``state.watched`` string with the single bit of
+    ``video_id`` set to ``watched`` -- stremio-core ``player.rs:743``
+    (``watched_bit_field.set_video(video_id, true)`` at the 70% flag),
+    at 5cddc90a -- or ``None`` to mean "do not replace the caller's
+    string".
+
+    ``None`` covers every case :func:`set_all_watched` does (unparseable
+    payload, unknown anchor, empty ``video_ids``) and a ``video_id`` that
+    is not in ``video_ids``: nothing is addressed, so there is nothing to
+    write. A missing bitmap starts a fresh field.
+    """
+    video_ids = list(video_ids or [])
+    if not video_ids or video_id not in video_ids:
+        return None
+    if not serialized:
+        field = WatchedBitfield.construct_from_array([False] * len(video_ids), video_ids)
+    else:
+        try:
+            field = _load(serialized, video_ids)
+        except BitFieldError:
+            return None
+        if field.anchor_not_found:
+            return None
+    field.set_video(video_id, watched)
+    return field.serialize()

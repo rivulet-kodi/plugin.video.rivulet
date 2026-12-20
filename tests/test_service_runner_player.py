@@ -1226,3 +1226,70 @@ def test_progress_puller_runs_one_worker_at_a_time(tmp_path):
     clock[0] += service_runner.LIBRARY_PULL_INTERVAL_SECONDS
     puller.poll()
     assert len(spawned) == 1
+
+
+# --- stremio-core 0.71 playback semantics through the service ---------------
+
+
+def _series_context(**extra):
+    context = dict(_CONTEXT, type='series', video_id='tt1:1:1', started_at=service_runner.library.iso8601_utc())
+    context.update(extra)
+    return context
+
+
+def _account_record(**state):
+    from lib import library
+    item = library.build_library_item({'id': 'tt1', 'type': 'series', 'name': 'Show'})
+    item['removed'] = False
+    item['temp'] = False
+    item['state'].update({'video_id': 'tt1:1:1', 'duration': 100000_000 // 1000, **state})
+    return item
+
+
+def _play_through(env, player, positions, total=100.0):
+    env.player_is_playing = True
+    env.player_get_total_time = total
+    for position in positions:
+        env.player_get_time = position
+        player.sample_if_playing()
+
+
+def test_a_finished_episode_advances_the_account_record_to_the_next_one():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        _play_through(env, player, [2.0, 95.0])
+        player.onPlayBackEnded()
+    final = api.datastore_put_calls[-1][2][0]['state']
+    assert final['video_id'] == 'tt1:1:2'
+    assert final['timeOffset'] == 1 and final['timeWatched'] == 0 and final['flaggedWatched'] == 0
+    # The 2 s -> 95 s jump happened in no wall-clock time: a seek, not 93 s watched.
+    assert final['overallTimeWatched'] < 5000
+
+
+def test_a_failed_playback_does_not_advance_the_record():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        _play_through(env, player, [2.0, 95.0])
+        player.onPlayBackError()
+    final = api.datastore_put_calls[-1][2][0]['state']
+    assert final['video_id'] == 'tt1:1:1'
+    assert final['timeOffset'] == 95000
+
+
+def test_a_stop_in_the_credits_without_any_forward_progress_does_not_advance():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=95000)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        _play_through(env, player, [95.0, 95.0])
+        player.onPlayBackStopped()
+    final = api.datastore_put_calls[-1][2][0]['state']
+    assert final['video_id'] == 'tt1:1:1'
+    assert final['timeOffset'] == 95000

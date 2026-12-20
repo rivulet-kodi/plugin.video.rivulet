@@ -186,3 +186,31 @@ def test_pick_binge_stream_falls_back_to_the_first_pair_when_binge_group_is_empt
 
 def test_pick_binge_stream_returns_none_for_an_empty_pairs_list():
     assert pick_binge_stream([], 'rivulet|1080p') is None
+
+
+# ---------------------------------------------------------------------------
+# next_video(): upstream's released / live guards (meta_item.rs:303-332)
+# ---------------------------------------------------------------------------
+
+
+def test_next_video_is_not_offered_before_it_airs():
+    import datetime
+    now = datetime.datetime(2026, 5, 1, tzinfo=datetime.timezone.utc)
+    meta = {'videos': [
+        _video('s1e1', 1, 1, released='2026-04-01T00:00:00.000Z'),
+        _video('s1e2', 1, 2, released='2026-05-08T00:00:00.000Z'),
+    ]}
+    assert next_video(meta, 's1e1', now=now) is None
+    later = datetime.datetime(2026, 5, 9, tzinfo=datetime.timezone.utc)
+    assert next_video(meta, 's1e1', now=later)['id'] == 's1e2'
+
+
+def test_next_video_without_a_release_date_counts_as_aired():
+    meta = {'videos': [_video('s1e1', 1, 1), _video('s1e2', 1, 2)]}
+    assert next_video(meta, 's1e1')['id'] == 's1e2'
+
+
+def test_next_video_of_a_live_item_is_none():
+    videos = [_video('a', 1, 1), _video('b', 1, 2)]
+    assert next_video({'type': 'tv', 'videos': videos}, 'a') is None
+    assert next_video({'type': 'series', 'behaviorHints': {'isLive': True}, 'videos': videos}, 'a') is None

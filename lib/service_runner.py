@@ -813,6 +813,14 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             #: ~0.1s after `CVideoPlayer::CloseFile()`), so the final flush can
             #: never read the player itself - it replays this instead.
             self._last_sample = None
+            #: When the playback started or its last push was queued: the
+            #: wall clock `library.merge_playback` caps the watched-time
+            #: delta with (a seek between two samples is not time watched),
+            #: and whether any sample of this playback moved forward
+            #: (`playback_progressed` in stremio-core's player), which the
+            #: credits advance of the final push requires.
+            self._push_mark = None
+            self._progressed = False
             #: Pushes waiting for the single worker, oldest first. Guarded
             #: by `_push_lock`, as is `_push_running` (a worker is alive
             #: and will drain the list before it exits).
@@ -834,6 +842,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             self._accepted_key = _context_key(context)
             self._last_local_write_at = None
             self._last_sample = None
+            self._push_mark = now
+            self._progressed = False
             if context.get("live"):
                 # A channel is recorded as watched as soon as it starts, not
                 # up to a push interval after the previous playback's push.
@@ -927,7 +937,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             accepted = context is not None and _context_key(context) == self._accepted_key
             if accepted:
                 try:
-                    self._flush(context, final=True)
+                    self._flush(context, final=True, failed=failed)
                 except Exception as exc:  # noqa: BLE001 - final flush is best-effort; cleanup below is unconditional
                     log_fn(xbmc_module.LOGWARNING, "final flush failed: %r" % (exc,))
             owns_context = accepted or (failed and self._accepted_key is None)
@@ -947,6 +957,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             self._accepted_key = None
             self._last_sample = None
             self._last_local_write_at = None
+            self._push_mark = None
+            self._progressed = False
             if owns_context:
                 store.set_now_playing(None)
                 store.set_resume_offset_ms(None)
@@ -982,7 +994,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 return
             self._flush(context, final=False)
 
-        def _flush(self, context, final):
+        def _flush(self, context, final, failed=False):
             """Persist one playback sample for `context`. Both call
             sites (`sample_if_playing`, `_terminate`) already read
             `context` via `store.get_now_playing()` themselves -- to
@@ -1017,6 +1029,9 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 except Exception as exc:  # noqa: BLE001 - getTime()/getTotalTime() must never crash the service
                     log_fn(xbmc_module.LOGWARNING, "playback sample failed: %r" % (exc,))
                     return
+                previous = self._last_sample if self._last_sample and self._last_sample[0] == key else None
+                if previous is not None and duration_ms > 0 and position_ms > previous[1]:
+                    self._progressed = True
                 self._last_sample = (key, position_ms, duration_ms)
             if duration_ms <= 0:
                 return
@@ -1031,7 +1046,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             if not should_push_now(self._last_pushed_at, now, final):
                 return
             self._last_pushed_at = now
-            self._queue_push(context, position_ms, duration_ms, final)
+            self._queue_push(context, position_ms, duration_ms, final, failed)
 
         def _flush_live(self, context, final):
             """The `_flush` of a live channel, mirroring stremio-core's
@@ -1052,25 +1067,39 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             self._last_pushed_at = now
             auth = store.get_auth()
             if sync_enabled_fn() and auth and auth.get("authKey"):
-                self._queue_push(context, 0, 0, final)
+                self._queue_push(context, 0, 0, final, False)
                 return
             store.note_recent_channel(context)
 
-        def _queue_push(self, context, position_ms, duration_ms, final):
+        def _queue_push(self, context, position_ms, duration_ms, final, failed):
             """Hand one push to the single worker thread; never blocks.
 
             A periodic push is dropped when anything is already queued or
             in flight -- the next one is 90s away and carries a newer
             position anyway. A final push is never dropped: it is the last
             word on that playback, and queuing it behind an in-flight push
-            keeps the order the API sees correct."""
-            job = (context, position_ms, duration_ms)
+            keeps the order the API sees correct.
+
+            The job carries what `library.merge_playback` needs beyond the
+            position: the wall-clock milliseconds since the playback
+            started or its previous push was queued (`_push_mark`), and,
+            for the final push only, whether the playback progressed and
+            failed (the credits advance of `item_state_update`)."""
+            now = datetime.datetime.now(datetime.timezone.utc)
+            elapsed_ms = None
+            if self._push_mark is not None:
+                elapsed_ms = max(0, int((now - self._push_mark).total_seconds() * library.MS_PER_SECOND))
+            job = (context, position_ms, duration_ms, elapsed_ms, final, self._progressed, failed)
             with self._push_lock:
                 if self._push_running:
                     if final or not self._push_jobs:
                         self._push_jobs.append(job)
+                        # Only a push that will run moves the mark: a dropped
+                        # one leaves the account's state as old as before.
+                        self._push_mark = now
                     return
                 self._push_jobs.append(job)
+                self._push_mark = now
                 self._push_running = True
                 self._push_idle.clear()
             try:
@@ -1102,7 +1131,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             with the daemon thread."""
             return self._push_idle.wait(timeout)
 
-        def _push(self, context, position_ms, duration_ms):
+        def _push(self, context, position_ms, duration_ms, elapsed_ms=None, final=False,
+                  progressed=False, failed=False):
             """Best-effort `datastorePut`, run on the worker thread: only
             when logged in AND the 'sync_progress' setting is on. A failure
             here is logged and swallowed -- `_flush` above has already
@@ -1128,6 +1158,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 else:
                     merged = library.merge_playback(
                         base, position_ms, duration_ms, video_id=context.get("video_id"),
+                        video_ids=context.get("video_ids"), next_video_id=context.get("next_video_id"),
+                        elapsed_ms=elapsed_ms, final=final, progressed=progressed, failed=failed,
                     )
                 api.datastore_put(auth["authKey"], [merged])
             except Exception as exc:  # noqa: BLE001 - a Stremio API hiccup must never interrupt playback or crash the service

@@ -32,25 +32,39 @@ candidate whose season is 0 unless the CURRENT video is already in season
 series_info, deliberately, is exactly as unfit to silently "continue" from
 as season 0 is.
 
+`next_video()` also follows upstream's other two guards (meta_item.rs
+:303-332, 5cddc90a): a live item has no next video, and a next video
+whose `released` date is still in the future is not offered (an episode
+announced but not yet aired has no streams to play).
+
 `pick_binge_stream()` mirrors `types::resource::stream::Stream::is_binge_match()`
 (stream.rs lines 140-149: two streams "binge-match" only when both carry a
 `behaviorHints.bingeGroup` and it's equal) plus the Kodi-side fallback the
 Rust model leaves to its caller: `sort_streams()` has already ranked the
 next episode's own pairs by quality, so "no match" falls back to the best
-of THOSE rather than nothing at all.
+of THOSE rather than nothing at all. That fallback is a deliberate Kodi
+choice, not a parity gap: upstream's `next_stream_update()` auto-plays
+only a binge-group match and otherwise leaves the choice to the user,
+while a Kodi viewer who enabled binge-watching and is shown a countdown
+expects the next episode to start, so the best-ranked stream plays.
 """
 
+from lib import livetv
+from lib.library import iso8601_utc
 from lib.ui.playbackmeta import coerce_int
 
 
-def next_video(meta, current_video_id):
+def next_video(meta, current_video_id, now=None):
     """Return the `meta['videos']` entry that follows `current_video_id`
     in season/episode/release-date order, or `None` when there is none -
     including when `current_video_id` isn't found at all, or the next
     entry in order would cross from a real episode into season-0
     Specials (or a video with no season/episode info at all - see the
-    module docstring).
+    module docstring). `None` for a live item, and for a next entry whose
+    `released` is after `now` (default: the current time).
     """
+    if livetv.is_live(meta):
+        return None
     videos = (meta or {}).get('videos') or []
     ordered = sorted(videos, key=_sort_key)
 
@@ -67,7 +81,20 @@ def next_video(meta, current_video_id):
     candidate_season = coerce_int(candidate.get('season'))
     if candidate_season == 0 and current_season != 0:
         return None
+    if not _released(candidate, iso8601_utc(now)):
+        return None
     return candidate
+
+
+def _released(video, now_iso):
+    """Whether `video` has aired by `now_iso` (upstream: no date, or a date
+    not after now). Compared as the fixed-width ``YYYY-MM-DDTHH:MM:SS`` text
+    `lib.stremio.lastvideos` also reads; a value that is not a timestamp
+    counts as released rather than hiding the episode."""
+    released = video.get('released')
+    if not isinstance(released, str) or len(released) < 19:
+        return True
+    return released[:19] + 'Z' <= now_iso
 
 
 def _sort_key(video):

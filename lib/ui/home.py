@@ -1805,6 +1805,15 @@ def _remove_continue(window, item):
     if not dialogs.confirm(L(30517), L(30415), xbmc.getLocalizedString(107), xbmc.getLocalizedString(106)):
         return
     store = get_store()
+    auth = store.get_auth()
+    if _recent_account(auth):
+        # stremio-core's RewindLibraryItem: the account's `timeOffset` goes
+        # to 0 too, or the title stays on Continue everywhere else and in
+        # the next library pull.
+        from lib.ui.libraryaction import dismiss_continue
+
+        if not dismiss_continue(auth, item.getProperty('sid')):
+            return
     try:
         store.remove_progress_title(item.getProperty('stype'), item.getProperty('sid'))
     except Exception as exc:
@@ -3231,9 +3240,9 @@ def _meta_for_resume(stype, show_id, item_meta):
 
     Continue's poster does not carry the episode list. The stop push
     still records a position without it. A finish does not: with no
-    list, `finish_playback` leaves the watched bits alone and, with no
-    next episode id, zeroes the offset instead of pointing Continue at
-    the next episode. This is the same meta fetch the episode list
+    list, the final push (`library.merge_playback`) leaves the watched
+    bits alone and, with no next episode id, zeroes the offset instead of
+    pointing Continue at the next episode. This is the same meta fetch the episode list
     already ran. Back on the spinner cancels the resume. A miss plays
     anyway, because the position sync does not need the list.
     """

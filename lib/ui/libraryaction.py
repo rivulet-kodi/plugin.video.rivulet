@@ -144,6 +144,33 @@ def dismiss_live(auth, channel_id):
     return push_write(auth, library.rewind_live(fresh))
 
 
+def dismiss_continue(auth, item_id):
+    """Take a title off Continue Watching on the account. True when nothing
+    is left to dismiss or the write landed.
+
+    stremio-core's `RewindLibraryItem` on a non-live item
+    (`library.rewind_item`, update_library.rs:127-146): `timeOffset` goes to
+    0 on the account's CURRENT record, read fresh as `dismiss_live` does,
+    through `push_write`. Without it the account keeps the offset and every
+    other Stremio client (and the next library pull here) still lists the
+    title. The record itself stays. No record: nothing to dismiss; a failed
+    lookup tells the viewer (#30302) and returns False.
+    """
+    from lib import library
+    from lib.ui.compat import L, notify
+    from lib.ui.uicommon import CANCELLED
+
+    fresh, fresh_ok = _lookup(auth, item_id)
+    if fresh is CANCELLED:
+        return False
+    if not fresh_ok:
+        notify(L(30302))
+        return False
+    if not isinstance(fresh, dict):
+        return True
+    return push_write(auth, library.rewind_item(fresh))
+
+
 def clear_library_writes():
     """Test hook. Production never calls this."""
     with _library_write_lock:
@@ -280,6 +307,7 @@ def _mark(auth, meta, watched):
     when the lookup truly found nothing (`_lookup`'s `lookup_ok`).
     """
     from lib import library
+    from lib.stremio.watchedbitfield import sorted_video_ids
     from lib.ui.compat import L, notify
     from lib.ui.uicommon import CANCELLED
 
@@ -290,7 +318,8 @@ def _mark(auth, meta, watched):
         notify(L(30302))
         return None
     base = fresh if isinstance(fresh, dict) else library.build_library_item(meta)
-    payload = library.mark_watched_payload(base, watched)
+    video_ids = sorted_video_ids(meta.get('videos')) if isinstance(meta.get('videos'), list) else None
+    payload = library.mark_watched_payload(base, watched, video_ids=video_ids)
     if not push_write(auth, payload):
         return None
     notify(L(30299) if watched else L(30300))
