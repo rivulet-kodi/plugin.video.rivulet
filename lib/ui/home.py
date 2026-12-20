@@ -3262,7 +3262,7 @@ def _resume_continue(item, offset_ms):
 
     Picking a stream plays it the stock way: the player finds the same
     saved position in the local progress cache and offers to resume
-    there (`player._maybe_resume_offset_ms`). `offset_ms` is what the
+    there (`player._maybe_resume_point`). `offset_ms` is what the
     card offered; the player re-reads it, so it is not passed on.
     """
     from lib.ui.streamswindow import open_streams

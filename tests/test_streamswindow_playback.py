@@ -137,7 +137,7 @@ def test_onclick_dispatches_the_focused_pairs_own_stream_to_play_direct(load_str
     win.getControl(ctx.streamswindow.LIST).selected_index = 1  # simulate scrolling to the 2nd row
     captured = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         captured['args'] = (stream, stype, sid)
         return True
 
@@ -161,7 +161,7 @@ def test_the_end_watcher_exists_before_play_so_an_immediate_error_is_seen(load_s
     win.onInit()
     seen = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         seen['watcher_at_play'] = win.end_watcher
         return True
 
@@ -203,7 +203,7 @@ def test_onclick_forwards_the_windows_video_id_to_play_direct(load_streamswindow
     win.onInit()
     captured = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         captured['video_id'] = video_id
         return True
 
@@ -221,7 +221,7 @@ def test_onclick_forwards_none_video_id_for_a_movie_or_context_free_window(load_
     win.onInit()
     captured = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         captured['video_id'] = video_id
         return True
 
@@ -242,7 +242,7 @@ def test_onclick_records_played_pair_when_play_direct_succeeds(load_streamswindo
     win.getControl(ctx.streamswindow.LIST).selected_index = 1
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: True,
     )
 
     win.onClick(ctx.streamswindow.LIST)
@@ -257,7 +257,7 @@ def test_onclick_leaves_played_pair_none_when_play_direct_returns_false(load_str
     win.onInit()
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: False,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: False,
     )
 
     win.onClick(ctx.streamswindow.LIST)
@@ -272,7 +272,7 @@ def test_onclick_stays_open_when_play_direct_returns_false(load_streamswindow, m
     win.onInit()
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: False,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: False,
     )
 
     win.onClick(ctx.streamswindow.LIST)
@@ -313,7 +313,7 @@ def test_onclick_passes_item_meta_with_heading_art_and_meta_to_play_direct(load_
     win.onInit()
     captured = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         captured['item_meta'] = item_meta
         captured['on_ready'] = on_ready
         return True
@@ -341,7 +341,7 @@ def test_onclick_item_meta_falls_back_to_meta_name_and_bare_poster_when_no_headi
     win.onInit()
     captured = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         captured['item_meta'] = item_meta
         return True
 
@@ -363,7 +363,7 @@ def test_onclick_item_meta_is_empty_when_nothing_is_known(load_streamswindow, mo
     win.onInit()
     captured = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         captured['item_meta'] = item_meta
         return True
 
@@ -385,7 +385,7 @@ def test_onclick_on_ready_hook_tears_down_every_other_live_window_and_closes_sel
     ctx.uicommon._MODAL_WINDOW_STACK.append(other)
     captured = {}
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         captured['on_ready'] = on_ready
         return True
 
@@ -429,7 +429,7 @@ def test_onclick_closes_every_rivulet_modal_including_the_picker_before_player_p
 
     win.close = tracking_close
 
-    def fake_play_direct(stream_, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream_, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         on_ready()
         order.append('player.play')
         return True
@@ -460,7 +460,7 @@ def test_onclick_ignores_a_pick_replayed_while_the_first_is_still_preparing(load
     win.onInit()
     played = []
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         played.append(stream)
         win.getControl(ctx.streamswindow.LIST).selected_index = 1
         win.onClick(ctx.streamswindow.LIST)  # the queued click, replayed mid-preparation
@@ -501,7 +501,7 @@ def test_onclick_ignores_a_pick_delivered_after_the_window_was_handed_to_the_pla
     win.onInit()
     calls = []
 
-    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
         calls.append(stream)
         on_ready()
         return True
@@ -1143,7 +1143,7 @@ def test_open_streams_stopping_a_played_episode_does_not_auto_play_the_next_one(
     play_direct_calls = []
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: (
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: (
             play_direct_calls.append((stream, sid)) or True
         ),
     )
@@ -1180,7 +1180,7 @@ def test_open_streams_binge_watch_auto_plays_the_next_episode_then_reopens_the_p
     play_direct_calls = []
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: (
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: (
             play_direct_calls.append((stream, stype, sid, item_meta, on_ready, video_id)) or True
         ),
     )
@@ -1234,7 +1234,7 @@ def test_open_streams_binge_watch_prefers_the_stream_matching_the_played_binge_g
     play_direct_calls = []
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: play_direct_calls.append(stream) or True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: play_direct_calls.append(stream) or True,
     )
     ctx.env.player_is_playing = lambda n: n in (1, 3)
 
@@ -1263,7 +1263,7 @@ def test_open_streams_binge_watch_chain_continues_through_a_third_episode(
     play_direct_calls = []
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: play_direct_calls.append((sid, stream)) or True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: play_direct_calls.append((sid, stream)) or True,
     )
     # "playing" once at the START of EVERY _wait_for_playback_end() call
     # this makes (episode 1, then auto-played 2, then auto-played 3) -
@@ -1300,7 +1300,7 @@ def test_open_streams_binge_watch_stopping_the_auto_played_episode_ends_the_chai
     play_direct_calls = []
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: play_direct_calls.append((sid, stream)) or True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: play_direct_calls.append((sid, stream)) or True,
     )
 
     def is_playing(n):
@@ -1340,7 +1340,7 @@ def test_open_streams_binge_watch_cancelling_the_countdown_reopens_the_original_
     play_direct_calls = []
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: play_direct_calls.append(stream) or True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: play_direct_calls.append(stream) or True,
     )
     ctx.env.player_is_playing = lambda n: n == 1
     # RivuletBusy.iscanceled() (the played/next episode fetches) and
@@ -1385,7 +1385,7 @@ def test_open_streams_binge_watch_monitor_abort_during_the_countdown_returns_fal
     play_direct_calls = []
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: play_direct_calls.append(stream) or True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: play_direct_calls.append(stream) or True,
     )
     ctx.env.player_is_playing = lambda n: n == 1
     # Call #1 is the settle pause right after episode 1's own
@@ -1418,7 +1418,7 @@ def test_open_streams_binge_watch_no_next_episode_reopens_the_original_picker_wi
     )
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: True,
     )
     ctx.env.player_is_playing = lambda n: n == 1
 
@@ -1444,7 +1444,7 @@ def test_open_streams_binge_watch_disabled_setting_reopens_the_original_picker_w
     )
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: True,
     )
     ctx.env.player_is_playing = lambda n: n == 1
 
@@ -1469,7 +1469,7 @@ def test_open_streams_binge_watch_no_fetchable_stream_for_the_next_episode_reope
     )
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: True,
     )
     ctx.env.player_is_playing = lambda n: n == 1
 
@@ -1492,7 +1492,7 @@ def test_open_streams_binge_watch_a_movie_without_video_id_never_triggers_it(loa
     )
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: True,
     )
     ctx.env.player_is_playing = lambda n: n == 1
 
@@ -1741,3 +1741,478 @@ def test_aborting_during_the_wait_ends_the_player_phase(load_streamswindow, monk
     assert sw.open_streams('movie', 'tt1') is False
 
     assert ctx.uicommon.input_suppressed() is False
+
+
+# ---------------------------------------------------------------------------
+# Stalls: Kodi announces a stream whose data ran dry (its cache read gives up
+# after 10 s) with the same onPlayBackEnded() a finished file produces. The
+# wait tells them apart by the last sampled position; the recovery replays the
+# stream from there instead of letting the binge chain skip to the next episode.
+# ---------------------------------------------------------------------------
+
+
+class _ClockedPlayer(_ScriptedPlayer):
+    """`_ScriptedPlayer` that also answers `getTime()`/`getTotalTime()`:
+    `times` is the position per sample (the last one repeats), a raising
+    entry (an Exception instance) simulates the call failing."""
+
+    def __init__(self, is_playing, times, total, ended_naturally=True):
+        super().__init__(is_playing, ended_naturally=ended_naturally)
+        self._times = list(times)
+        self._total = total
+        self.samples = 0
+
+    def getTime(self):
+        value = self._times[min(self.samples, len(self._times) - 1)]
+        self.samples += 1
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def getTotalTime(self):
+        return self._total
+
+
+def test_a_premature_end_callback_is_a_stall_not_a_natural_end(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    # call 1 starts, calls 2-3 are playing ticks (sampled), call 4 stopped.
+    player = _ClockedPlayer(lambda n: n in (1, 2, 3), times=[2650.0, 2656.4], total=7200.0)
+
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1)
+
+    assert result == (True, False)
+    assert player.stalled_at == (2656400, 7200000)
+    assert player.ended_naturally is False
+
+
+def test_an_end_callback_close_to_the_total_stays_a_natural_end(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    player = _ClockedPlayer(lambda n: n in (1, 2, 3), times=[7100.0, 7195.0], total=7200.0)
+
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1)
+
+    assert result == (True, True)
+    assert getattr(player, 'stalled_at', None) is None
+
+
+def test_the_stall_point_is_the_last_sample_that_could_be_read(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    # Kodi raises once playback stopped: the sample before it stands.
+    player = _ClockedPlayer(
+        lambda n: n in (1, 2, 3, 4), times=[100.0, 900.0, RuntimeError('stopped')], total=7200.0,
+    )
+
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1)
+
+    assert result == (True, False)
+    assert player.stalled_at == (900000, 7200000)
+
+
+def test_a_stop_is_never_reported_as_a_stall(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    player = _ClockedPlayer(lambda n: n in (1, 2, 3), times=[100.0], total=7200.0, ended_naturally=False)
+
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1)
+
+    assert result == (True, False)
+    assert getattr(player, 'stalled_at', None) is None
+
+
+def test_the_real_watcher_starts_without_a_stall_point(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+
+    assert sw.new_playback_end_watcher().stalled_at is None
+
+
+class _StallScript:
+    """Scripts `_recover_stalled_playback()`'s collaborators: the watchers
+    `new_playback_end_watcher()` hands out (each with the `stalled_at`/
+    `ended_naturally` its playback will end with) and `replay()` calls."""
+
+    def __init__(self, ctx, monkeypatch, outcomes, replay_result=True, proceed=True):
+        self.ctx = ctx
+        self.outcomes = list(outcomes)
+        self.replays = []
+        self.waited = []
+        self.replay_result = replay_result
+        self.watchers = []  # every watcher handed out, with the resume point the recovery gave it
+        sw = ctx.streamswindow
+
+        class Watcher:
+            def __init__(self, stalled_at, ended_naturally):
+                self.stalled_at = stalled_at
+                self.ended_naturally = ended_naturally
+                self.resume_ms = 0
+
+        self.Watcher = Watcher
+
+        def new_watcher():
+            stalled_at, ended = self.outcomes.pop(0)
+            watcher = Watcher(stalled_at, ended)
+            self.watchers.append(watcher)
+            return watcher
+
+        def wait(player=None, **_kw):
+            self.waited.append(player)
+            return proceed, player.ended_naturally
+
+        monkeypatch.setattr(sw, 'new_playback_end_watcher', new_watcher)
+        monkeypatch.setattr(sw, '_wait_for_playback_end', wait)
+
+    def replay(self, resume):
+        self.replays.append(resume)
+        return self.replay_result
+
+
+def test_a_stall_is_replayed_from_a_few_seconds_before_it_with_the_duration(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    script = _StallScript(ctx, monkeypatch, [(None, True)])  # the replay plays through
+
+    result = sw._recover_stalled_playback(script.Watcher((2656400, 7200000), False), False, script.replay)
+
+    assert result == (True, True)  # a real natural end after recovery: binge-watching carries on
+    assert script.replays == [(2651400, 7200000)]
+    assert ctx.env.notifications[-1][1] == 'Playback stalled at 0:44:16, buffering again'
+
+
+def test_a_stall_that_is_stopped_after_the_replay_is_not_a_natural_end(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [(None, False)])
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((600000, 3000000), False), False, script.replay,
+    )
+
+    assert result == (True, False)
+
+
+def test_no_stall_means_no_replay_and_the_end_is_passed_through(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [])
+
+    assert ctx.streamswindow._recover_stalled_playback(script.Watcher(None, True), True, script.replay) == (True, True)
+    assert ctx.streamswindow._recover_stalled_playback(script.Watcher(None, False), False, script.replay) == (
+        True, False,
+    )
+    assert script.replays == []
+    assert ctx.env.notifications == []
+
+
+def test_recovery_gives_up_after_three_replays_and_never_reports_a_natural_end(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    # Each replay gets 100 s further and stalls again, forever.
+    script = _StallScript(ctx, monkeypatch, [
+        ((700000, 3000000), False), ((800000, 3000000), False), ((900000, 3000000), False),
+    ])
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((600000, 3000000), False), False, script.replay,
+    )
+
+    assert result == (True, False)
+    assert script.replays == [(595000, 3000000), (695000, 3000000), (795000, 3000000)]
+
+
+def test_recovery_gives_up_when_a_replay_does_not_get_30_seconds_past_where_it_started(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [((620000, 3000000), False)])  # replayed from 595 s, died at 620 s
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((600000, 3000000), False), False, script.replay,
+    )
+
+    assert result == (True, False)
+    assert script.replays == [(595000, 3000000)]  # no second replay
+
+
+def test_recovery_continues_when_a_replay_got_exactly_30_seconds_further(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [((625000, 3000000), False), (None, True)])
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((600000, 3000000), False), False, script.replay,
+    )
+
+    assert result == (True, True)
+    assert len(script.replays) == 2
+
+
+def test_a_cancelled_rebuffer_ends_the_recovery_without_a_natural_end(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [(None, True)], replay_result=False)
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((600000, 3000000), False), False, script.replay,
+    )
+
+    assert result == (True, False)
+    assert script.waited == []  # nothing was playing, so nothing to wait for
+
+
+def test_a_replay_that_failed_because_kodi_is_shutting_down_is_not_a_cancel(load_streamswindow, monkeypatch):
+    """The re-buffer waits on the monitor, so a shutdown surfaces as a failed
+    replay: the picker must not reopen into it."""
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [(None, True)], replay_result=False)
+    ctx.env.monitor_abort_requested = True
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((600000, 3000000), False), False, script.replay,
+    )
+
+    assert result == (False, False)
+
+
+def test_a_monitor_abort_during_a_replay_ends_the_recovery_and_the_player_phase(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [(None, True)], proceed=False)
+    ctx.uicommon.begin_player_phase()
+
+    result = ctx.streamswindow._recover_stalled_playback(
+        script.Watcher((600000, 3000000), False), False, script.replay,
+    )
+
+    assert result == (False, False)
+    assert ctx.uicommon.input_suppressed() is False
+
+
+class _StallPickerWindow:
+    """`StreamsWindow` double: the first `start()` 'plays' `played_pair` with a
+    real end watcher and the item_meta a pick would have built; later ones back out."""
+
+    @staticmethod
+    def build(sw, played_pair, start_calls, item_meta):
+        class Window(sw.StreamsWindow):
+            def start(self, pairs, stype, sid, poster=None, heading='', art=None, meta=None, video_id=None):
+                start_calls.append(sid)
+                if len(start_calls) > 1:
+                    return False
+                self.played_pair = played_pair
+                self.played_item_meta = item_meta
+                self.end_watcher = sw.new_playback_end_watcher()
+                return True
+        return Window
+
+
+def test_open_streams_replays_a_stalled_movie_from_the_stall_then_reopens_the_picker(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    _client, stream = _wire_single_supported_addon(sw)
+    info = streaminfo.parse_stream(stream, addon_name='Supported')
+    start_calls = []
+    item_meta = {'label': 'Some Movie'}
+    monkeypatch.setattr(sw, 'StreamsWindow', _StallPickerWindow.build(sw, (info, stream), start_calls, item_meta))
+    play_direct_calls = []
+    monkeypatch.setattr(
+        ctx.player, 'play_direct',
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, resume=None,
+                         on_resume=None: (
+            play_direct_calls.append((stream, stype, sid, item_meta, on_ready, video_id, resume)) or True
+        ),
+    )
+    # First playback ends at 10:00 of 43:20 (a stall); the replay plays through to 43:19.
+    ctx.env.player_is_playing = lambda n: n in (1, 2, 4, 5)
+    ctx.env.player_get_time = lambda n: 600.0 if n == 1 else 2599.0
+    ctx.env.player_get_total_time = 2600.0
+
+    assert sw.open_streams('movie', 'tt1') is False
+
+    assert play_direct_calls == [
+        (stream, 'movie', 'tt1', item_meta, sw.close_windows_for_playback, None, (595000, 2600000)),
+    ]
+    assert start_calls == ['tt1', 'tt1']  # the picker reopened once, after the replay
+    assert ctx.uicommon.input_suppressed() is False
+
+
+def test_open_streams_does_not_binge_past_a_stall_it_cannot_recover(load_streamswindow, monkeypatch):
+    """The reported bug: a torrent starved at 37%, Kodi announced an end and the
+    next episode was auto-played. A stall that keeps stalling at the same place
+    must reopen the picker for the SAME episode instead."""
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    ctx.env.addon.settings['binge_countdown'] = 1
+    stream_e1 = {'name': 'E1', 'behaviorHints': {}, 'url': 'https://a.example/e1.mp4'}
+    stream_e2 = {'name': 'E2', 'behaviorHints': {}, 'url': 'https://a.example/e2.mp4'}
+    client = _wire_series_addon(sw, {'s1e1': [stream_e1], 's1e2': [stream_e2]})
+    info = streaminfo.parse_stream(stream_e1, addon_name='Addon')
+    start_calls = []
+    monkeypatch.setattr(sw, 'StreamsWindow', _StallPickerWindow.build(sw, (info, stream_e1), start_calls, {}))
+    play_direct_calls = []
+    monkeypatch.setattr(
+        ctx.player, 'play_direct',
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, resume=None,
+                         on_resume=None: (
+            play_direct_calls.append((sid, video_id, resume)) or True
+        ),
+    )
+    ctx.env.player_is_playing = lambda n: n % 3 != 0  # start, one sampled tick, then ended - every playback
+    ctx.env.player_get_time = 2656.0  # every playback dies at the same place
+    ctx.env.player_get_total_time = 7200.0
+
+    assert sw.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1') is False
+
+    assert play_direct_calls == [('s1e1', 's1e1', (2651000, 7200000))]  # one replay, the same episode
+    assert start_calls == ['s1e1', 's1e1']  # the picker reopened for the episode that stalled
+    assert [call[2] for call in client.calls] == ['s1e1']  # the next episode was never fetched
+
+
+def test_a_stall_in_an_auto_played_episode_is_replayed_and_ends_the_binge_chain_when_it_persists(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    ctx.env.addon.settings['binge_countdown'] = 1
+    streams = {sid: {'name': sid, 'behaviorHints': {}, 'url': 'https://a.example/%s.mp4' % sid}
+               for sid in ('s1e1', 's1e2', 's1e3')}
+    client = _wire_series_addon(sw, {sid: [stream] for sid, stream in streams.items()})
+    info = streaminfo.parse_stream(streams['s1e1'], addon_name='Addon')
+    start_calls = []
+    monkeypatch.setattr(sw, 'StreamsWindow', _StallPickerWindow.build(sw, (info, streams['s1e1']), start_calls, {}))
+    play_direct_calls = []
+    monkeypatch.setattr(
+        ctx.player, 'play_direct',
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, resume=None,
+                         on_resume=None: (
+            play_direct_calls.append((sid, resume)) or True
+        ),
+    )
+    ctx.env.player_is_playing = lambda n: n % 3 != 0
+    # Episode 1 plays through; the auto-played episode 2 dies at 10:00 of 2:00:00, and again after its replay.
+    ctx.env.player_get_time = lambda n: 7199.0 if n == 1 else 600.0
+    ctx.env.player_get_total_time = 7200.0
+
+    assert sw.open_streams('series', 's1e1', meta=_THREE_EPISODE_SERIES_META, video_id='s1e1') is False
+
+    assert play_direct_calls == [('s1e2', None), ('s1e2', (595000, 7200000))]
+    assert start_calls == ['s1e1', 's1e2']  # the picker reopens for the episode that stalled
+    assert [call[2] for call in client.calls] == ['s1e1', 's1e2']  # episode 3 was never fetched
+
+
+def test_a_stall_in_an_auto_played_episode_replays_from_the_resume_point_it_was_started_at(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    ctx.env.addon.settings['binge_countdown'] = 1
+    streams = {sid: {'name': sid, 'behaviorHints': {}, 'url': 'https://a.example/%s.mp4' % sid}
+               for sid in ('s1e1', 's1e2', 's1e3')}
+    _wire_series_addon(sw, {sid: [stream] for sid, stream in streams.items()})
+    info = streaminfo.parse_stream(streams['s1e1'], addon_name='Addon')
+    start_calls = []
+    monkeypatch.setattr(sw, 'StreamsWindow', _StallPickerWindow.build(sw, (info, streams['s1e1']), start_calls, {}))
+    play_direct_calls = []
+
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, resume=None,
+                         on_resume=None):
+        play_direct_calls.append((sid, resume))
+        if on_resume is not None:
+            on_resume((1_800_000, 7_200_000))  # the viewer accepted the prompt's resume point
+        return True
+
+    monkeypatch.setattr(ctx.player, 'play_direct', fake_play_direct)
+    ctx.env.player_is_playing = lambda n: n % 3 != 0
+    # Episode 1 plays through; the auto-played episode 2 dies at 0 s - before its resume seek.
+    ctx.env.player_get_time = lambda n: 7199.0 if n == 1 else 0.0
+    ctx.env.player_get_total_time = 7200.0
+
+    assert sw.open_streams('series', 's1e1', meta=_THREE_EPISODE_SERIES_META, video_id='s1e1') is False
+
+    assert play_direct_calls[:2] == [('s1e2', None), ('s1e2', (1_795_000, 7_200_000))]
+
+
+def test_a_stall_sampled_before_the_resume_seek_is_judged_at_the_accepted_resume_point(load_streamswindow):
+    """kodi.log 00:16:12-00:17:20: the demuxer open took 58 s, AV never started
+    (so the service never seeked) and the clock still read 0 at the false end."""
+    sw = load_streamswindow().streamswindow
+    player = _ClockedPlayer(lambda n: n in (1, 2, 3), times=[0.0], total=7200.0)
+    player.resume_ms = 2_656_685  # what the viewer accepted in the resume prompt
+
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1)
+
+    assert result == (True, False)
+    assert player.stalled_at == (2_656_685, 7_200_000)
+
+
+def test_a_later_sample_is_never_pulled_back_to_the_resume_point(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    player = _ClockedPlayer(lambda n: n in (1, 2, 3), times=[2656.4], total=7200.0)
+    player.resume_ms = 600_000
+
+    sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1)
+
+    assert player.stalled_at == (2_656_400, 7_200_000)
+
+
+def test_start_over_is_not_floored_by_an_earlier_playbacks_progress(load_streamswindow, monkeypatch):
+    """Progress 1800 s of 3600 s is stored, the viewer declined the resume prompt
+    and the playback died at 0 s before any sample replaced the bookmark: the
+    replay starts over, it does not jump to the bookmark that was declined."""
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+
+    class _Store:
+        def get_progress(self, *args):
+            return {'position_ms': 1_800_000, 'duration_ms': 3_600_000}
+
+    monkeypatch.setattr(ctx.player, 'get_store', lambda: _Store())
+    player = _ClockedPlayer(lambda n: n in (1, 2, 3), times=[0.0], total=3600.0)
+    sw._remember_resume(player)(None)  # play_direct reports: no resume point (Start Over)
+
+    sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1)
+    script = _StallScript(ctx, monkeypatch, [(None, True)])
+    result = sw._recover_stalled_playback(player, False, script.replay)
+
+    assert player.stalled_at == (0, 3_600_000)
+    assert result == (True, True)
+    assert script.replays == [(0, 3_600_000)]
+
+
+def test_remember_resume_records_the_accepted_point_on_the_watcher(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    watcher = sw.new_playback_end_watcher()
+    assert watcher.resume_ms == 0
+
+    sw._remember_resume(watcher)((1_800_000, 3_600_000))
+    assert watcher.resume_ms == 1_800_000
+
+    sw._remember_resume(watcher)(None)
+    assert watcher.resume_ms == 0
+
+
+def test_every_replay_watcher_gets_its_own_start_as_the_resume_floor(load_streamswindow, monkeypatch):
+    """The replay's own seek is as asynchronous as the first one: a replay that
+    dies at 0 s again must be judged at the point it was started from."""
+    ctx = load_streamswindow()
+    script = _StallScript(ctx, monkeypatch, [((700000, 3000000), False), (None, True)])
+
+    ctx.streamswindow._recover_stalled_playback(script.Watcher((600000, 3000000), False), False, script.replay)
+
+    assert [watcher.resume_ms for watcher in script.watchers] == [595000, 695000]
+
+
+def test_the_picker_records_the_resume_point_play_direct_accepted(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    win = _make_window(ctx.streamswindow)
+    win.pairs = [({'raw': 'A'}, {'url': 'https://a.example/a.mp4'})]
+    win.onInit()
+    answers = []
+
+    def fake_play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None):
+        on_resume(answers[-1])
+        return True
+
+    monkeypatch.setattr(ctx.player, 'play_direct', fake_play_direct)
+
+    answers.append((1_800_000, 3_600_000))
+    win.onClick(ctx.streamswindow.LIST)
+    assert win.end_watcher.resume_ms == 1_800_000
+
+    win._closed = False  # the first pick handed the window to the player
+    answers.append(None)  # Start Over
+    win.onClick(ctx.streamswindow.LIST)
+    assert win.end_watcher.resume_ms == 0

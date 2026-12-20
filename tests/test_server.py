@@ -322,6 +322,26 @@ def test_remove_engine_swallows_errors():
     assert client.remove_engine("aa" * 20) is False
 
 
+def test_torrent_stats_hits_the_per_torrent_stats_endpoint():
+    client = make_client()
+    client.session = FakeSession(responses=[_ok_response(), _ok_response()])
+    assert client.torrent_stats("AA" * 20, timeout=1) is True
+    assert client.torrent_stats("aa" * 20, 3) is True
+    first, second = client.session.calls
+    assert first["url"] == BASE + "/" + "aa" * 20 + "/stats.json"
+    assert first["kwargs"]["timeout"] == 1
+    assert second["url"] == BASE + "/" + "aa" * 20 + "/3/stats.json"
+
+
+def test_torrent_stats_ignores_an_unknown_file_idx_and_swallows_errors():
+    client = make_client()
+    client.session = FakeSession(responses=[_ok_response()])
+    assert client.torrent_stats("aa" * 20, -1) is True
+    assert client.session.calls[0]["url"] == BASE + "/" + "aa" * 20 + "/stats.json"
+    client.session = FakeSession(exc=ConnectionError("down"))
+    assert client.torrent_stats("aa" * 20, 0) is False
+
+
 def test_yt_id_rejects_unsafe_ids():
     client = make_client()
     assert client.resolve_stream({"ytId": "a/../b"}) is None

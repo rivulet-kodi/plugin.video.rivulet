@@ -1615,3 +1615,7 @@ msgstr ""
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr ""
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr ""

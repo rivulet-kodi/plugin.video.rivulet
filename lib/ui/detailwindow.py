@@ -359,7 +359,7 @@ def _watched_percent(progress):
     """0-100 int watched percentage from a `Store.get_progress()`
     payload (`{'position_ms', 'duration_ms', ...}`) - None (never
     0-as-"no data") when there is nothing recorded or the duration is
-    unusable, mirroring `lib.ui.player._maybe_resume_offset_ms()`'s own
+    unusable, mirroring `lib.ui.player._maybe_resume_point()`'s own
     position/duration guard."""
     if not progress:
         return None
@@ -552,7 +552,7 @@ class DetailWindow(ModalStackWindow, xbmcgui.WindowXMLDialog):
         `watched_percent` - resolving the store itself, or the lookup
         call, must never break the episode list (a corrupt/unwritable
         local cache, or a test with no real Kodi profile directory at
-        all): mirrors `lib.ui.player._maybe_resume_offset_ms()`'s own
+        all): mirrors `lib.ui.player._maybe_resume_point()`'s own
         defensive guard around the same call."""
         from lib.ui.compat import log
         from lib.ui.dependencies import get_store

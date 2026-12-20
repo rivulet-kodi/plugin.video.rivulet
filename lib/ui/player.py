@@ -59,6 +59,8 @@ from lib.ui.playbackmeta import (
     parse_rating,
     parse_year,
     resolve_art,
+    resume_byte_estimate,
+    resume_window_start,
     sanitize_title,
     split_embedded_headers,
 )
@@ -133,6 +135,13 @@ _SERVER_POLL_INTERVAL_SECONDS = 1.0
 #: target (a minimum of 5 MiB).
 _HEADER_MIN_BYTES = 512 * 1024
 
+#: Resuming deep into a file (`_prebuffer_torrent(resume=...)`): bytes read
+#: from the front first - enough for Kodi to open the container and its index
+#: before it seeks to the resume point - and the share of the buffering
+#: dialog's band that read gets; the window the seek lands in gets the rest.
+_RESUME_FRONT_BYTES = 2 * 1024 * 1024
+_RESUME_FRONT_PERCENT_SPAN = 6
+
 #: Clearing `_HEADER_MIN_BYTES` means the container header is readable, not
 #: that the swarm can KEEP UP. Starting there on a starved torrent is what
 #: produced the live failure this gate exists for: a one-peer swarm at
@@ -179,6 +188,25 @@ _KEEPALIVE_SLEEP_SECONDS = 0.25
 #: starved for want_bytes headroom before the timer/abort/playback-
 #: started check ends it.
 _KEEPALIVE_WINDOW_BYTES = 8 * 1024 * 1024
+
+#: While a torrent session's video plays (paused counts), its engine stats are
+#: polled this often: rivulet-engine drops a stream whose client stopped reading
+#: for 1 h (a paused player) and then evicts a torrent with no open reader and
+#: no access for 5 min, deleting its downloaded pieces. The per-torrent stats
+#: request counts as use (stremio-core's player polls it the same way while a
+#: torrent is open), so one a minute keeps a long pause from costing the
+#: download.
+_ENGINE_USE_POLL_SECONDS = 60.0
+
+#: Client timeout of that stats request - short, so the watcher never sits in
+#: it past a Kodi shutdown.
+_ENGINE_STATS_TIMEOUT = 3
+
+#: After playback stops, the torrent session is kept this long before it is
+#: released: a stall recovery or a re-pick of the same episode replays the
+#: torrent at once, and removing the engine first made that a cold start
+#: (everything downloaded gone).
+_SESSION_GRACE_SECONDS = 120.0
 
 #: Feasibility warning: if the swarm's measured download speed during
 #: buffering falls below this fraction of the file's own average bitrate
@@ -242,14 +270,16 @@ RESUME_MIN_PERCENT = 1.0
 RESUME_MAX_PERCENT = 95.0
 
 
-def _maybe_resume_offset_ms(store, stype, sid, video_id):
-    """Return the cached position (milliseconds) to resume from if the
+def _maybe_resume_point(store, stype, sid, video_id):
+    """Return the cached `(position_ms, duration_ms)` to resume from if the
     user has local progress for `(stype, sid, video_id)` between
     `RESUME_MIN_PERCENT` and `RESUME_MAX_PERCENT` of duration, the
     'resume_ask' setting is on, and they answer yes to the
     `dialogs.confirm()` prompt below - else `None` (nothing
-    cached, out of band, declined, or the setting is off). Never raises:
-    a broken local progress cache must never block playback.
+    cached, out of band, declined, or the setting is off). The duration
+    travels along because the torrent pre-buffer needs the pair to estimate
+    where in the file the resume point is. Never raises: a broken local
+    progress cache must never block playback.
     """
     if not setting_bool('resume_ask', True):
         return None
@@ -269,7 +299,7 @@ def _maybe_resume_offset_ms(store, stype, sid, video_id):
         return None
     if not confirm(L(30172), _lfmt(30173, format_hms(position_ms / 1000.0)), L(30174), L(30175)):
         return None
-    return position_ms
+    return position_ms, duration_ms
 
 
 def _content_id(sid, item_meta):
@@ -305,10 +335,10 @@ def _live_plot_lines(meta):
     )
 
 
-def _ask_resume_offset(stype, sid, video_id, item_meta):
-    """Prompt to resume from local progress and return the chosen offset
-    in ms, or `None` (nothing cached, out of band, declined, setting off,
-    or a live channel, which has nothing to resume).
+def _ask_resume_point(stype, sid, video_id, item_meta):
+    """Prompt to resume from local progress and return the chosen
+    `(position_ms, duration_ms)`, or `None` (nothing cached, out of band,
+    declined, setting off, or a live channel, which has nothing to resume).
 
     Asked BEFORE the "Preparing stream" dialog and the torrent pre-buffer
     start: the keep-alive pin's 60 s clock begins when pre-buffer ends, so
@@ -319,7 +349,7 @@ def _ask_resume_offset(stype, sid, video_id, item_meta):
     if _is_live_item(stype, item_meta):
         return None
     try:
-        return _maybe_resume_offset_ms(get_store(), stype, _content_id(sid, item_meta), video_id)
+        return _maybe_resume_point(get_store(), stype, _content_id(sid, item_meta), video_id)
     except Exception as exc:  # noqa: BLE001 - a broken store must never block playback
         log('player: resume lookup failed for %s/%s: %r' % (stype, sid, exc), xbmc.LOGWARNING)
         return None
@@ -333,8 +363,8 @@ def _record_now_playing(stype, sid, video_id, item_meta, resume_offset_ms):
     `ListItem.setProperty('StartOffset')` is unreliable for the direct
     `xbmc.Player().play()` path this addon's custom windows use, hence an
     explicit post-start seek rather than a resume property (see
-    `lib.service_runner`). `resume_offset_ms` comes from
-    `_ask_resume_offset`.
+    `lib.service_runner`). `resume_offset_ms` is the position of the resume point
+    (`_ask_resume_point`, or the one a stall recovery chose).
 
     Never raises: a broken store write must never block playback that
     has already been resolved.
@@ -511,18 +541,20 @@ def _poll_stats_best_effort(server, info_hash, trackers=None, dialog=None, monit
     With `dialog` (the Preparing dialog) the call runs under
     `wait_cancellable()` (pumping `monitor`): the poll can block for
     `_METADATA_TIMEOUT` and a plain call parks this thread where Kodi cannot
-    deliver the queued Back, so Back used to be ignored until it returned. Cancelled (or Kodi
-    quitting) -> None; the caller re-checks `dialog.iscanceled()`.
+    deliver the queued Back, so Back used to be ignored until it returned.
+    Cancelled (Back, or Kodi quitting - `wait_cancellable()` reports that
+    without marking the dialog) -> `CANCELLED`, which the caller must stop on
+    rather than read it as missing stats and start another read; an ordinary
+    failure stays None and nonfatal.
     """
     try:
         if dialog is None:
             return server.create_engine(info_hash, timeout=_METADATA_TIMEOUT, trackers=trackers)
-        stats = wait_cancellable(
+        return wait_cancellable(
             lambda: server.create_engine(info_hash, timeout=_METADATA_TIMEOUT, trackers=trackers),
             dialog,
             monitor,
         )
-        return None if stats is CANCELLED else stats
     except Exception as exc:  # noqa: BLE001 - stats are a bonus, never fatal to buffering
         log('player: buffer stats poll failed for %s: %r' % (info_hash, exc), xbmc.LOGWARNING)
         return None
@@ -679,6 +711,10 @@ class _KeepAlivePin:
         self._stop_event = threading.Event()
         self._thread = None
 
+    @property
+    def file_idx(self):
+        return self._file_idx
+
     def start(self):
         self._thread = threading.Thread(target=self._run, name='RivuletKeepAlivePin', daemon=True)
         self._thread.start()
@@ -743,6 +779,50 @@ _session_lock = threading.Lock()
 _session = None
 
 
+#: Info hashes a `_prebuffer_torrent()` is running for, with how many: the
+#: engine of one is never removed by `_release_session()`. Guarded by
+#: `_session_lock`.
+_prebuffering = {}  # type: dict[str, int]
+
+#: Info hashes whose `/remove` request `_release_session()` has in flight, with
+#: how many. A claim of one waits (`_removal_done`) until they finish: the
+#: removal's claim check and its request are two steps, and a pre-buffer that
+#: claimed and began warming the torrent between them had its engine deleted
+#: under it. Guarded by `_session_lock`.
+_removing = {}  # type: dict[str, int]
+_removal_done = threading.Condition(_session_lock)
+
+#: Longest a claim waits for a removal of its torrent (the request itself is
+#: bounded by a 2 s timeout); past it the claim proceeds, as the engine's own
+#: idle eviction and the pre-buffer's re-create cover a removal stuck that long.
+_REMOVAL_WAIT_SECONDS = 10.0
+
+
+def _claim_prebuffer(info_hash):
+    """Mark `info_hash` as being pre-buffered; pair with `_unclaim_prebuffer()`.
+
+    Waits (bounded, `_REMOVAL_WAIT_SECONDS`) for a removal of the same torrent
+    that `_release_session()` already reserved, so the pre-buffer's first
+    engine request can never be followed by that removal."""
+    deadline = time.monotonic() + _REMOVAL_WAIT_SECONDS
+    with _session_lock:
+        while _removing.get(info_hash):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            _removal_done.wait(remaining)
+        _prebuffering[info_hash] = _prebuffering.get(info_hash, 0) + 1
+
+
+def _unclaim_prebuffer(info_hash):
+    with _session_lock:
+        remaining = _prebuffering.get(info_hash, 0) - 1
+        if remaining > 0:
+            _prebuffering[info_hash] = remaining
+        else:
+            _prebuffering.pop(info_hash, None)
+
+
 def _register_session(server, info_hash, pin):
     """Make `(server, info_hash, pin)` the current session.
 
@@ -766,7 +846,18 @@ def _release_session(session, remove=True):
     `bt_keep_torrents` skips the removal (issue #66): a user running a
     long-lived external server wants the torrent left there to seed.
     The pin still stops - it only exists to hold the stream open during
-    pre-buffer and playback, not to keep the torrent alive."""
+    pre-buffer and playback, not to keep the torrent alive.
+
+    The engine is also kept while a pre-buffer of the same torrent is
+    running (`_claim_prebuffer()`): a session registers only when its
+    pre-buffer ENDS, so a re-pick of the episode that just stopped was still
+    filling the engine when the old session's release removed it - deleting
+    what the pre-buffer had downloaded, and failing it. The check and the
+    reservation of the removal are one `_session_lock` hold, and a claim waits
+    for a reserved removal of its torrent to finish: a pre-buffer starting
+    between the check and the request could otherwise still lose its engine.
+    Should a kept-for pre-buffer then not register a session, the engine's own
+    idle eviction reaps the torrent."""
     server, info_hash, pin = session
     with contextlib.suppress(Exception):
         pin.stop()
@@ -775,8 +866,26 @@ def _release_session(session, remove=True):
     if setting_bool('bt_keep_torrents', False):
         log('player: keeping torrent %s on the server (bt_keep_torrents)' % info_hash, xbmc.LOGINFO)
         return
-    with contextlib.suppress(Exception):
-        server.remove_engine(info_hash, timeout=2)
+    # The claim check and the reservation of the removal are ONE lock hold: a
+    # pre-buffer that claims first keeps the engine, one that claims after
+    # waits in `_claim_prebuffer()` until the request below is done.
+    with _session_lock:
+        claimed = info_hash in _prebuffering
+        if not claimed:
+            _removing[info_hash] = _removing.get(info_hash, 0) + 1
+    if claimed:
+        log('player: keeping torrent %s on the server (being pre-buffered again)' % info_hash, xbmc.LOGINFO)
+        return
+    try:
+        with contextlib.suppress(Exception):
+            server.remove_engine(info_hash, timeout=2)
+    finally:
+        with _session_lock:
+            if _removing[info_hash] > 1:
+                _removing[info_hash] -= 1
+            else:
+                del _removing[info_hash]
+            _removal_done.notify_all()
 
 
 def _end_session_if(pin):
@@ -797,13 +906,66 @@ def _current_pin():
         return None if _session is None else _session[2]
 
 
-def _watch_playback_end():
-    """Spawn a daemon that waits for the just-started playback to begin and
-    end, then runs `_end_session_if()`. No-op when no torrent session exists."""
+def _session_superseded(watched):
     with _session_lock:
-        if _session is None:
+        return _session is None or _session[2] is not watched
+
+
+def _poll_engine_use(watched):
+    """Best-effort per-torrent stats request for the current session when it
+    is still `watched`: rivulet-engine counts it as use, which is what keeps
+    a paused player's torrent (and its downloaded pieces) from being evicted -
+    see `_ENGINE_USE_POLL_SECONDS`. Short timeout, never raises."""
+    with _session_lock:
+        if _session is None or _session[2] is not watched:
             return
-        watched = _session[2]
+        server, info_hash, _pin = _session
+    with contextlib.suppress(Exception):
+        server.torrent_stats(info_hash, getattr(watched, 'file_idx', None), timeout=_ENGINE_STATS_TIMEOUT)
+
+
+def _hold_session(watched, monitor):
+    """After playback stopped, wait `_SESSION_GRACE_SECONDS` before the
+    session is released; True when a newer session superseded `watched`
+    meanwhile (then the caller must not release anything), False when the
+    grace ran out or Kodi is shutting down (release now, as before the grace
+    existed - Kodi waits on the plugin's live threads)."""
+    for _second in range(int(_SESSION_GRACE_SECONDS)):
+        if _session_superseded(watched):
+            return True
+        if monitor.waitForAbort(1.0):
+            return False
+    return _session_superseded(watched)
+
+
+def _pin_registered_since(pin_before):
+    """The pin a torrent session registered since `pin_before` was the
+    current one, else None: what ONE handoff (a resolve) registered, as
+    opposed to a session an earlier playback left behind."""
+    pin = _current_pin()
+    return pin if pin is not None and pin is not pin_before else None
+
+
+def _watch_playback_end(watched):
+    """Spawn a daemon that waits for the just-started playback to begin and
+    end, then runs `_end_session_if(watched)`. `watched` is the pin THIS
+    handoff registered (`_pin_registered_since()`). No-op when it is None:
+    the handoff registered no torrent session (a direct HTTP stream), and a
+    watcher bound to whatever pin was still current would take over the
+    grace of the previous torrent's own watcher and poll its engine for as
+    long as the unrelated video plays.
+
+    While the video plays - a paused one still does, `isPlayingVideo()` stays
+    True - it polls the engine's stats for the session's torrent about every
+    `_ENGINE_USE_POLL_SECONDS` (`_poll_engine_use()`), since nothing else
+    touches the engine while Kodi's own reads are stopped. After playback
+    stops the session is held `_SESSION_GRACE_SECONDS` (`_hold_session()`; not
+    when it never started) so
+    a replay of the same torrent finds its pieces still there, and the
+    watcher returns without releasing when a newer session took over; a Kodi
+    shutdown releases at once."""
+    if watched is None:
+        return
 
     def _run():
         try:
@@ -811,13 +973,19 @@ def _watch_playback_end():
             player = xbmc.Player()
             started = False
             waited_s = 0.0
+            playing_s = 0.0
             while not monitor.abortRequested():
-                with _session_lock:
-                    if _session is None or _session[2] is not watched:
-                        return  # superseded by a newer session
+                if _session_superseded(watched):
+                    return  # superseded by a newer session
                 if player.isPlayingVideo():
                     started = True
+                    playing_s += 1.0
+                    if playing_s >= _ENGINE_USE_POLL_SECONDS:
+                        playing_s = 0.0
+                        _poll_engine_use(watched)
                 elif started or waited_s >= _PLAYBACK_START_WAIT_SECONDS:
+                    if started and _hold_session(watched, monitor):
+                        return
                     break
                 if monitor.waitForAbort(1.0):
                     break
@@ -920,7 +1088,256 @@ def _await_file_idx(server, stream, info_hash, url, dialog, monitor):
     return UNKNOWN_FILE_IDX, url, True, None
 
 
-def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None):
+#: Outcomes of `_PrebufferFill.run()`: enough was buffered to start (the target
+#: was read, the file ended, the swarm is fast enough to start early or the
+#: budget ran out past the header floor); the user cancelled or the server went
+#: away (the caller resolves False); the budget ran out below the floor.
+_FILL_READY = 'ready'
+_FILL_STOPPED = 'stopped'
+_FILL_EMPTY = 'empty'
+
+
+class _PrebufferFill:
+    """The pre-buffer's readiness loop for one byte window of one torrent
+    file: `run(base, size, ...)` reads `[base, base + size)` and returns
+    `(status, got)` - see the `_FILL_*` outcomes, `got` being the bytes obtained
+    from `base`. `_prebuffer_torrent()` runs it over the front, or over the
+    front and then the window around a resume point.
+
+    Streams the file directly rather than trusting aggregate download stats,
+    which can report megabytes "buffered" from out-of-order pieces while the
+    wanted bytes are still missing (the live CURLE_PARTIAL_FILE / "error
+    probing input format" bug). Short per-read timeout keeps the dialog
+    cancellable; a genuinely dead swarm fails honestly after the budget
+    rather than hanging or handing Kodi a doomed URL. The feasibility warning
+    is shown at most once across every `run()`."""
+
+    def __init__(self, server, info_hash, file_idx, trackers, dialog, monitor, runtime_seconds,
+                 file_length_bytes):
+        self.server = server
+        self.info_hash = info_hash
+        self.file_idx = file_idx
+        self.trackers = trackers
+        self.dialog = dialog
+        self.monitor = monitor
+        self.runtime_seconds = runtime_seconds
+        self.file_length_bytes = file_length_bytes
+        self.feasibility_warned = False
+        #: Latest measured-speed verdict from `_feasibility_warning_needed`;
+        #: kept across attempts whose stats poll failed (absent ≠ fast).
+        self.infeasible = False
+
+    def _warn_if_infeasible(self, measured_speed):
+        if measured_speed is not None:
+            self.infeasible = _feasibility_warning_needed(
+                self.runtime_seconds, self.file_length_bytes, measured_speed,
+            )
+        if not self.feasibility_warned and self.file_length_bytes and self.runtime_seconds and self.infeasible:
+            self.feasibility_warned = True
+            log(
+                'player: feasibility warning for %s: runtime=%.0fs size=%d speed=%r'
+                % (self.info_hash, self.runtime_seconds, self.file_length_bytes, measured_speed),
+                xbmc.LOGWARNING,
+            )
+            notify(L(30361))
+
+    def run(self, base, size, percent_base, percent_span, min_bytes=_HEADER_MIN_BYTES):
+        """Buffer `size` bytes from byte `base`, ticking the dialog through
+        `percent_base .. percent_base + percent_span` percent.
+
+        `min_bytes` is how much must be in hand before an early start or a
+        spent budget counts as ready (`_FILL_READY`; below it `_FILL_EMPTY`):
+        the header floor for the front, more for a resume window, whose
+        first bytes lie BEFORE the byte Kodi's seek will land on - a window
+        that never got past them is not what the player is about to read.
+
+        The file length is taken from the first stats snapshot that carries
+        it when the caller did not know it (`file_length_bytes`)."""
+        server, info_hash, dialog, monitor = self.server, self.info_hash, self.dialog, self.monitor
+        # Formatted once: size never changes for the rest of this call, so
+        # every per-chunk update below reuses this instead of paying
+        # human_size() again per chunk (see the throttle comment below).
+        size_text = human_size(size)
+        # Wall clock for the whole buffering loop, used by the early-start
+        # gate below to bound how long a slow swarm is allowed to keep
+        # filling before playback starts on what it has.
+        loop_started = time.monotonic()
+
+        def waited():
+            return time.monotonic() - loop_started
+
+        def percent_of(done):
+            return min(100, percent_base + done * percent_span // size) if size else 100
+
+        #: Cumulative bytes obtained across every attempt so far. Each
+        #: retry resumes from here via iter_front's `start_byte` (Range:
+        #: bytes=<base + total_got>-<base + size - 1>) instead of restarting
+        #: the read from `base`, so a stall/retry never re-downloads (or
+        #: re-waits on) data already received. Monotonically
+        #: non-decreasing: a chunk received in any attempt is never lost.
+        total_got = 0
+        failures = 0
+        last_progress = time.monotonic()
+        range_eof = False
+        #: Aggregate downloaded-bytes counter from the previous attempt's
+        #: stats poll, best-effort - used only by the stalled-attempt
+        #: guard in `_may_start_early` to tell "swarm truly dead" apart
+        #: from "still making progress elsewhere, just not on this window
+        #: yet". None until a poll actually reports one.
+        prev_downloaded = None
+
+        for attempt in range(_MAX_FRONT_ATTEMPTS):
+            if dialog.iscanceled():
+                return _FILL_STOPPED, total_got
+
+            # Best-effort live speed/peers for this attempt's updates,
+            # throttled to one poll per attempt (see
+            # `_poll_stats_best_effort`'s docstring). Re-checked right
+            # after so a slow poll never delays the next cancel check
+            # past the front-read call that follows it.
+            stats = _poll_stats_best_effort(server, info_hash, self.trackers, dialog, monitor)
+            if stats is CANCELLED or dialog.iscanceled():
+                return _FILL_STOPPED, total_got
+            stats_line = _stats_line(stats)
+            if not self.file_length_bytes:
+                self.file_length_bytes = _stats_file_length(stats, self.file_idx)
+
+            measured_speed = (stats or {}).get('downloadSpeed')
+            self._warn_if_infeasible(measured_speed)
+
+            got_before_attempt = total_got
+            # A 20 MB pre-buffer at 16 KB chunks is ~1300 iterations of this
+            # loop. RivuletProgress already dedupes identical writes into
+            # Kodi itself (measured: 324 calls instead of 20,480 for that
+            # run), but building the message here - two human_size() calls
+            # plus an _lfmt() lookup/format - still ran every time even when
+            # the user would see no difference. Only rebuild/send when the
+            # two values actually shown (the human-readable size and the
+            # integer percent) have moved; iscanceled() is still polled on
+            # EVERY chunk regardless, so cancel responsiveness never
+            # regresses.
+            last_text = None
+            last_percent = None
+            last_pump = time.monotonic()
+            try:
+                for chunk_len in server.iter_front(
+                    info_hash, self.file_idx, base + size, timeout=_FRONT_TIMEOUT, start_byte=base + total_got,
+                    trackers=self.trackers,
+                ):
+                    total_got += chunk_len
+                    percent = percent_of(total_got)
+                    text = human_size(total_got)
+                    if text != last_text or percent != last_percent:
+                        last_text, last_percent = text, percent
+                        dialog.update(percent, _lfmt(30081, text, size_text), stats=stats_line)
+                    now = time.monotonic()
+                    if now - last_pump >= _CANCEL_PUMP_SECONDS:
+                        last_pump = now
+                        if deliver_queued_input(monitor):
+                            return _FILL_STOPPED, total_got
+                    if dialog.iscanceled():
+                        return _FILL_STOPPED, total_got
+                    if total_got >= size:
+                        break
+            except RangeNotSatisfiableError:
+                # 416 is terminal: the range starts at/after EOF, so the file
+                # is fully read (or empty) - retrying can never change that.
+                range_eof = True
+            except Exception as exc:  # noqa: BLE001 - a front-read hiccup must not brick playback
+                log('player: front read failed for %s: %r' % (info_hash, exc), xbmc.LOGWARNING)
+                if total_got == got_before_attempt and isinstance(exc, ServerError):
+                    failures += 1
+                    if failures >= _MAX_CONSECUTIVE_FAILURES and not server.is_available():
+                        log('player: server unreachable during pre-buffer for %s' % info_hash, xbmc.LOGWARNING)
+                        notify(L(30031))
+                        return _FILL_STOPPED, total_got
+
+            if total_got > got_before_attempt:
+                failures = 0
+                last_progress = time.monotonic()
+
+            # This attempt's own stall boundary: no new bytes at all,
+            # whether from a timeout, an exception, or a zero-chunk
+            # response - see `_may_start_early`'s `stalled` parameter.
+            stalled = total_got == got_before_attempt
+            downloaded_now = _coerce_float((stats or {}).get('downloaded'))
+            progressed = (
+                downloaded_now is not None
+                and prev_downloaded is not None
+                and downloaded_now > prev_downloaded
+            )
+            if downloaded_now is not None:
+                prev_downloaded = downloaded_now
+
+            if total_got >= size or (range_eof and total_got > 0):
+                log(
+                    'player: pre-buffer complete for %s: buffered=%d target=%d'
+                    % (info_hash, total_got, size),
+                    xbmc.LOGINFO,
+                )
+                return _FILL_READY, total_got
+
+            if total_got >= min_bytes and _may_start_early(
+                stats, total_got, size, waited(), stalled=stalled, progressed=progressed,
+                infeasible=self.infeasible,
+            ):
+                log(
+                    'player: pre-buffer header floor reached, starting early for %s: '
+                    'buffered=%d target=%d waited=%.1fs' % (info_hash, total_got, size, waited()),
+                    xbmc.LOGINFO,
+                )
+                return _FILL_READY, total_got
+
+            # About to sleep _ATTEMPT_PAUSE_SECONDS before retrying - show a
+            # retrying hint so that silent pause isn't a dead-looking dialog.
+            dialog.update(
+                percent_of(total_got), _lfmt(30081, human_size(total_got), size_text),
+                attempt=_lfmt(30090, attempt + 1, _MAX_FRONT_ATTEMPTS),
+                stats=stats_line,
+            )
+
+            if range_eof or time.monotonic() - last_progress >= _NO_PROGRESS_DEADLINE_SECONDS:
+                break
+
+            pause = _backoff_delay(failures) if failures else _ATTEMPT_PAUSE_SECONDS
+            if monitor.waitForAbort(pause):
+                return _FILL_STOPPED, total_got
+
+        if total_got >= min_bytes:
+            # The retry budget ran out while still under target, but the
+            # header is readable. Failing here would be a regression: before
+            # the early-start gate this case started playback immediately, so
+            # play it rather than refusing a stream that is merely slow.
+            log(
+                'player: pre-buffer budget spent for %s, starting on %d of %d bytes'
+                % (info_hash, total_got, size),
+                xbmc.LOGINFO,
+            )
+            return _FILL_READY, total_got
+        return _FILL_EMPTY, total_got
+
+
+def _resume_plan(resume, file_length_bytes, target, front_bytes):
+    """`(window_start, min_bytes)` for the pre-buffer window around `resume`
+    (`(position_ms, duration_ms)`), or None when there is no resume point, no
+    known length, no estimate, or the window would start inside the front read.
+
+    `min_bytes` is what the window's fill must have in hand before it may
+    start early or call a spent budget a success: the bytes from its start to
+    the estimated byte of the resume point, plus the header floor of margin.
+    The window begins a quarter of its size BEFORE that byte, so a first read
+    of a few hundred KiB is data Kodi will not touch; the seek is only warm once
+    the fill got past it. Never above `target`, which is all the window holds."""
+    if not resume or not file_length_bytes:
+        return None
+    window_start = resume_window_start(file_length_bytes, resume[0], resume[1], target)
+    if window_start is None or window_start < front_bytes:
+        return None
+    seek_byte = resume_byte_estimate(file_length_bytes, resume[0], resume[1])
+    return window_start, min(target, seek_byte - window_start + _HEADER_MIN_BYTES)
+
+
+def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None, resume=None):
     """Warm the torrent engine and show cancellable, truthful progress
     before playback, ticking the shared `dialog` (owned/closed by
     `_resolve_playable_item` for the whole resolve, not here - see that
@@ -944,11 +1361,31 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None):
     present; `None`/no `runtime` simply skips that check, exactly as
     before this parameter existed.
 
+    `resume` (optional `(position_ms, duration_ms)`) is where playback will
+    seek to right after it starts (`_resolve_playable_item`). Buffering only
+    the file's front then leaves Kodi, which jumps to the resume point, reading
+    a region the engine never fetched: its cache starves, its read gives up
+    after 10 s and the player announces a false end of file (kodi.log
+    "VideoPlayer: eof" at ~37% of a 4.26 GB file resumed at 44:16). With a
+    known file length it therefore reads a small front (`_RESUME_FRONT_BYTES`,
+    so Kodi can open the container), then buffers the target from a window
+    just before the byte offset estimated for the resume point
+    (`playbackmeta.resume_window_start()`), under the same attempt/stall/
+    early-start/budget/cancel rules as the front read (`_PrebufferFill`), except
+    that it only counts as ready once it got past the estimated resume byte
+    (`_resume_plan()`); a window that cannot be filled that far falls back to
+    starting on the front. A length the warm `/create` missed is taken from the
+    first stats poll of the front read; only a length that stays unknown, or no
+    `resume`, buffers just the front.
+
     Every successful return spawns a `_KeepAlivePin` (via
     `_start_keepalive_pin`, a monkeypatchable seam) on the exact bytes
-    already obtained, so rivulet-engine keeps this file prioritized
-    while Kodi's player is still opening/probing the URL this function
-    hands back.
+    already obtained - the end of the resume window when there was one - so
+    rivulet-engine keeps this file prioritized while Kodi's player is still
+    opening/probing the URL this function hands back.
+
+    The torrent is claimed (`_claim_prebuffer()`) for the whole call, so a
+    session release racing it cannot remove the engine under it.
     """
     buffer_enable = setting_bool('buffer_enable', True)
     log(
@@ -963,13 +1400,21 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None):
     # (create_engine/iter_front/etc.) used the raw stream value directly,
     # so a base32 or whitespace-padded infoHash (both explicitly accepted
     # by normalize_info_hash) polled the wrong URL and playback was
-    # refused even though the actual play URL was fine.
-    info_hash = normalize_info_hash(stream['infoHash']) or stream['infoHash']
+    # refused even though the actual play URL was fine. A value it rejects
+    # (a list, garbage) is not a torrent the engine can be asked about - the
+    # resolver may still have produced a direct URL for such a stream - and
+    # is no key for the pre-buffer claims either: nothing to prepare, the
+    # resolved URL plays as it is.
+    info_hash = normalize_info_hash(stream.get('infoHash'))
+    if info_hash is None:
+        log('player: pre-buffer skipped, unusable infoHash %r' % (stream.get('infoHash'),), xbmc.LOGINFO)
+        return True, url, None
     # Same tracker list `resolve_stream()` put into the final play URL; sent
     # on the engine warm, the stats polls and every front read below so the
     # engine has them from its very first request (pre-buffer is where a cold
     # torrent spends nearly all of its start-up time).
     trackers = stream_trackers(stream)
+    _claim_prebuffer(info_hash)
     try:
         if dialog.iscanceled():
             return False, url, None
@@ -1008,7 +1453,6 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None):
         # unparseable meta.runtime just means that check never fires,
         # exactly like a missing file_length_bytes above.
         runtime_seconds = parse_duration_seconds(((item_meta or {}).get('meta') or {}).get('runtime'))
-        feasibility_warned = False
 
         buffer_mb = setting_int('buffer_mb', 20, minimum=5)
         target = buffer_mb * 1024 * 1024
@@ -1021,202 +1465,85 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None):
         # (`/create` already told us) -> aim at the whole file instead.
         if file_length_bytes:
             target = min(target, int(file_length_bytes))
-        # Formatted once: target never changes for the rest of this call, so
-        # every per-chunk update below reuses this instead of paying
-        # human_size() again per chunk (see the throttle comment in the
-        # buffering loop below).
-        target_size = human_size(target)
         log(
             'player: pre-buffer target: buffer_mb=%d target_bytes=%d' % (buffer_mb, target),
             xbmc.LOGINFO,
         )
 
-        # Front-priming readiness loop. Streams the file FRONT directly
-        # rather than trusting aggregate download stats, which can report
-        # megabytes "buffered" from out-of-order pieces while the front is
-        # still missing (the live CURLE_PARTIAL_FILE / "error probing
-        # input format" bug). Short per-read timeout keeps the dialog
-        # cancellable; a genuinely dead swarm fails honestly (30084) after
-        # the budget rather than hanging or handing Kodi a doomed URL.
-        # Wall clock for the whole buffering loop, used by the early-start
-        # gate below to bound how long a slow swarm is allowed to keep
-        # filling before playback starts on what it has.
-        loop_started = time.monotonic()
+        # Resuming deep into the file: the front is not where Kodi will read.
+        # `plan` is `(window_start, min_bytes)` of the window around the
+        # estimated byte offset of the resume point, None when it cannot be
+        # estimated, or when the window would overlap the front anyway: the
+        # plain front buffer below then covers it.
+        front_bytes = min(_RESUME_FRONT_BYTES, target)
+        plan = _resume_plan(resume, file_length_bytes, target, front_bytes)
 
-        def waited():
-            return time.monotonic() - loop_started
-
-        #: Cumulative bytes obtained across every attempt so far. Each
-        #: retry resumes from here via iter_front's `start_byte` (Range:
-        #: bytes=<total_got>-<target-1>) instead of restarting the front
-        #: read from offset 0, so a stall/retry never re-downloads (or
-        #: re-waits on) data already received. Monotonically
-        #: non-decreasing: a chunk received in any attempt is never lost.
-        total_got = 0
-        failures = 0
-        last_progress = time.monotonic()
-        range_eof = False
-        #: Aggregate downloaded-bytes counter from the previous attempt's
-        #: stats poll, best-effort - used only by the stalled-attempt
-        #: guard in `_may_start_early` to tell "swarm truly dead" apart
-        #: from "still making progress elsewhere, just not on this file's
-        #: front yet". None until a poll actually reports one.
-        prev_downloaded = None
-        #: Latest measured-speed verdict from `_feasibility_warning_needed`;
-        #: kept across attempts whose stats poll failed (absent ≠ fast).
-        infeasible = False
-
-        for attempt in range(_MAX_FRONT_ATTEMPTS):
-            if dialog.iscanceled():
-                return False, url, None
-
-            # Best-effort live speed/peers for this attempt's updates,
-            # throttled to one poll per attempt (see
-            # `_poll_stats_best_effort`'s docstring). Re-checked right
-            # after so a slow poll never delays the next cancel check
-            # past the front-read call that follows it.
-            stats = _poll_stats_best_effort(server, info_hash, trackers, dialog, monitor)
-            stats_line = _stats_line(stats)
-            if dialog.iscanceled():
-                return False, url, None
-
-            measured_speed = (stats or {}).get('downloadSpeed')
-            if measured_speed is not None:
-                infeasible = _feasibility_warning_needed(runtime_seconds, file_length_bytes, measured_speed)
-            if not feasibility_warned and file_length_bytes and runtime_seconds:
-                if infeasible:
-                    feasibility_warned = True
-                    log(
-                        'player: feasibility warning for %s: runtime=%.0fs size=%d speed=%r'
-                        % (info_hash, runtime_seconds, file_length_bytes, measured_speed),
-                        xbmc.LOGWARNING,
-                    )
-                    notify(L(30361))
-
-            got_before_attempt = total_got
-            # A 20 MB pre-buffer at 16 KB chunks is ~1300 iterations of this
-            # loop. RivuletProgress already dedupes identical writes into
-            # Kodi itself (measured: 324 calls instead of 20,480 for that
-            # run), but building the message here - two human_size() calls
-            # plus an _lfmt() lookup/format - still ran every time even when
-            # the user would see no difference. Only rebuild/send when the
-            # two values actually shown (the human-readable size and the
-            # integer percent) have moved; iscanceled() is still polled on
-            # EVERY chunk regardless, so cancel responsiveness never
-            # regresses.
-            last_size = None
-            last_percent = None
-            last_pump = time.monotonic()
-            try:
-                for chunk_len in server.iter_front(
-                    info_hash, file_idx, target, timeout=_FRONT_TIMEOUT, start_byte=total_got,
-                    trackers=trackers,
-                ):
-                    total_got += chunk_len
-                    percent = min(100, _BUFFER_PERCENT_BASE + total_got * _BUFFER_PERCENT_SPAN // target) if target else 100
-                    size = human_size(total_got)
-                    if size != last_size or percent != last_percent:
-                        last_size, last_percent = size, percent
-                        dialog.update(percent, _lfmt(30081, size, target_size), stats=stats_line)
-                    now = time.monotonic()
-                    if now - last_pump >= _CANCEL_PUMP_SECONDS:
-                        last_pump = now
-                        if deliver_queued_input(monitor):
-                            return False, url, None
-                    if dialog.iscanceled():
-                        return False, url, None
-                    if total_got >= target:
-                        break
-            except RangeNotSatisfiableError:
-                # 416 is terminal: the range starts at/after EOF, so the file
-                # is fully read (or empty) - retrying can never change that.
-                range_eof = True
-            except Exception as exc:  # noqa: BLE001 - a front-read hiccup must not brick playback
-                log('player: front read failed for %s: %r' % (info_hash, exc), xbmc.LOGWARNING)
-                if total_got == got_before_attempt and isinstance(exc, ServerError):
-                    failures += 1
-                    if failures >= _MAX_CONSECUTIVE_FAILURES and not server.is_available():
-                        log('player: server unreachable during pre-buffer for %s' % info_hash, xbmc.LOGWARNING)
-                        notify(L(30031))
-                        return False, url, None
-
-            if total_got > got_before_attempt:
-                failures = 0
-                last_progress = time.monotonic()
-
-            # This attempt's own stall boundary: no new bytes at all,
-            # whether from a timeout, an exception, or a zero-chunk
-            # response - see `_may_start_early`'s `stalled` parameter.
-            stalled = total_got == got_before_attempt
-            downloaded_now = _coerce_float((stats or {}).get('downloaded'))
-            progressed = (
-                downloaded_now is not None
-                and prev_downloaded is not None
-                and downloaded_now > prev_downloaded
-            )
-            if downloaded_now is not None:
-                prev_downloaded = downloaded_now
-
-            if total_got >= target or (range_eof and total_got > 0):
-                log(
-                    'player: pre-buffer complete for %s: buffered=%d target=%d'
-                    % (info_hash, total_got, target),
-                    xbmc.LOGINFO,
-                )
-                _start_keepalive_pin(server, info_hash, file_idx, total_got)
-                return True, url, filename
-
-            if total_got >= _HEADER_MIN_BYTES and _may_start_early(
-                stats, total_got, target, waited(), stalled=stalled, progressed=progressed,
-                infeasible=infeasible,
-            ):
-                log(
-                    'player: pre-buffer header floor reached, starting early for %s: '
-                    'buffered=%d target=%d waited=%.1fs' % (info_hash, total_got, target, waited()),
-                    xbmc.LOGINFO,
-                )
-                _start_keepalive_pin(server, info_hash, file_idx, total_got)
-                return True, url, filename
-
-            # About to sleep _ATTEMPT_PAUSE_SECONDS before retrying - show a
-            # retrying hint so that silent pause isn't a dead-looking dialog.
-            percent = min(100, _BUFFER_PERCENT_BASE + total_got * _BUFFER_PERCENT_SPAN // target) if target else 100
-            dialog.update(
-                percent, _lfmt(30081, human_size(total_got), target_size),
-                attempt=_lfmt(30090, attempt + 1, _MAX_FRONT_ATTEMPTS),
-                stats=stats_line,
-            )
-
-            if range_eof or time.monotonic() - last_progress >= _NO_PROGRESS_DEADLINE_SECONDS:
-                break
-
-            pause = _backoff_delay(failures) if failures else _ATTEMPT_PAUSE_SECONDS
-            if monitor.waitForAbort(pause):
-                return False, url, None
-
-        if total_got >= _HEADER_MIN_BYTES:
-            # The retry budget ran out while still under target, but the
-            # header is readable. Failing here would be a regression: before
-            # the early-start gate this case started playback immediately, so
-            # play it rather than refusing a stream that is merely slow.
+        pin_at = 0
+        fill = _PrebufferFill(
+            server, info_hash, file_idx, trackers, dialog, monitor, runtime_seconds, file_length_bytes,
+        )
+        status, got = _FILL_READY, 0
+        front_read = False
+        if plan is None and resume and not file_length_bytes:
+            # The warm /create missed the file length (it timed out without
+            # blocking playback), so a resume window cannot be placed yet - but
+            # the next stats poll may carry it. The small front read Kodi needs
+            # first is the same read a window plan starts with and makes that
+            # poll; the length it learned decides, and only a length that stays
+            # unknown commits to the plain front buffer.
+            status, got = fill.run(0, front_bytes, _BUFFER_PERCENT_BASE, _RESUME_FRONT_PERCENT_SPAN)
+            front_read = True
+            if status == _FILL_READY and fill.file_length_bytes:
+                file_length_bytes = int(fill.file_length_bytes)
+                target = min(target, file_length_bytes)
+                front_bytes = min(front_bytes, target)
+                plan = _resume_plan(resume, file_length_bytes, target, front_bytes)
+        if status == _FILL_READY and plan is None:
+            status, got = fill.run(0, target, _BUFFER_PERCENT_BASE, _BUFFER_PERCENT_SPAN)
+            pin_at = got
+        elif status == _FILL_READY:
+            window_start, window_min = plan
             log(
-                'player: pre-buffer budget spent for %s, starting on %d of %d bytes'
-                % (info_hash, total_got, target),
+                'player: pre-buffer resume window for %s: front=%d, window=[%d, %d) of %d bytes, '
+                'ready from %d (resume %ds of %ds)' % (
+                    info_hash, front_bytes, window_start, window_start + target, file_length_bytes, window_min,
+                    resume[0] // 1000, resume[1] // 1000,
+                ),
                 xbmc.LOGINFO,
             )
-            _start_keepalive_pin(server, info_hash, file_idx, total_got)
-            return True, url, filename
-
-        log(
-            'player: pre-buffer timed out for %s after %d attempts with no usable front data'
-            % (info_hash, _MAX_FRONT_ATTEMPTS),
-            xbmc.LOGINFO,
-        )
-        notify(L(30084))
-        return False, url, None
+            # Kodi opens the container at the front before it seeks: read just
+            # enough of it, then fill the window the seek will land in.
+            if not front_read:
+                status, got = fill.run(0, front_bytes, _BUFFER_PERCENT_BASE, _RESUME_FRONT_PERCENT_SPAN)
+            if status == _FILL_READY:
+                status, got = fill.run(
+                    window_start, target, _BUFFER_PERCENT_BASE + _RESUME_FRONT_PERCENT_SPAN,
+                    _BUFFER_PERCENT_SPAN - _RESUME_FRONT_PERCENT_SPAN, min_bytes=window_min,
+                )
+                if status == _FILL_EMPTY:
+                    # The front is readable, so the stream can start; Kodi's own
+                    # read will wait for the window like it always did.
+                    log('player: resume window of %s not reachable, starting on the front' % info_hash,
+                        xbmc.LOGINFO)
+                    status = _FILL_READY
+                pin_at = window_start + got
+        if status == _FILL_STOPPED:
+            return False, url, None
+        if status == _FILL_EMPTY:
+            log(
+                'player: pre-buffer timed out for %s after %d attempts with no usable front data'
+                % (info_hash, _MAX_FRONT_ATTEMPTS),
+                xbmc.LOGINFO,
+            )
+            notify(L(30084))
+            return False, url, None
+        _start_keepalive_pin(server, info_hash, file_idx, pin_at)
+        return True, url, filename
     except Exception as exc:  # noqa: BLE001 - pre-buffer is a bonus, never fatal
         log('player: pre-buffer failed for %s: %r' % (stream.get('infoHash'), exc), xbmc.LOGWARNING)
         return True, url, None
+    finally:
+        _unclaim_prebuffer(info_hash)
 
 
 def _wait_for_server(server, dialog, monitor):
@@ -1439,7 +1766,7 @@ def _apply_isa_properties(list_item, manifest_type, request_headers, drm=None):
         list_item.setProperty('inputstream.adaptive.license_key', '|%s|' % encoded)
 
 
-def _resolve_playable_item(stream, stype, sid, item_meta=None, video_id=None):
+def _resolve_playable_item(stream, stype, sid, item_meta=None, video_id=None, resume=None, on_resume=None):
     """Resolve `stream` (Stremio Stream object for content `stype`/`sid`)
     to a `(url, list_item)` pair ready to hand to Kodi's player, or
     `(None, None)` on failure - a notification has already been shown
@@ -1479,24 +1806,42 @@ def _resolve_playable_item(stream, stype, sid, item_meta=None, video_id=None):
     `None` (a movie, or a caller with no episode id of its own) behaves
     exactly as before this parameter existed.
 
+    `resume` (optional `(position_ms, duration_ms)`) is a resume point the
+    caller already chose - a stall recovery replaying from where the data ran
+    out: the prompt is skipped and `position_ms` is queued as the resume
+    offset. Without it the point comes from the prompt, whose answer carries
+    the stored duration too. Either way the pair reaches `_prebuffer_torrent`,
+    which buffers around the resume point instead of the front.
+
+    `on_resume` (optional) is called once with the resume point this playback
+    starts at - `(position_ms, duration_ms)`, or None when there is none (not
+    asked, out of band, or Start Over) - before anything is resolved. A stall
+    recovery needs it: the resume seek is made asynchronously after playback
+    starts, so what the user chose here, not whatever progress an earlier
+    playback left in the store, is the point a playback that dies before the
+    seek must restart from.
+
     The resume prompt, if any, is asked before the dialog and the torrent
-    pre-buffer start (see `_ask_resume_offset`). A torrent session
+    pre-buffer start (see `_ask_resume_point`). A torrent session
     registered by pre-buffer is ended again when the resolve then fails or
     is cancelled (a Back during the subtitle wait, a ListItem error):
     nothing would ever start the watcher that normally ends it, so the
     pin would keep reading and the torrent would stay on the engine.
     """
-    resume_offset_ms = _ask_resume_offset(stype, sid, video_id, item_meta)
+    if resume is None:
+        resume = _ask_resume_point(stype, sid, video_id, item_meta)
+    if on_resume is not None:
+        on_resume(resume)
     session_before = _current_pin()
     try:
-        url, list_item = _build_playable_item(stream, stype, sid, item_meta, video_id)
+        url, list_item = _build_playable_item(stream, stype, sid, item_meta, video_id, resume)
     except BaseException:
         _abandon_session(session_before)
         raise
     if list_item is None:
         _abandon_session(session_before)
         return None, None
-    _record_now_playing(stype, sid, video_id, item_meta, resume_offset_ms)
+    _record_now_playing(stype, sid, video_id, item_meta, resume[0] if resume else None)
     return url, list_item
 
 
@@ -1504,14 +1849,15 @@ def _abandon_session(session_before):
     """End a torrent session registered since `session_before` was the
     current pin. A session that was already current is left alone: it is
     a video still playing, which a failed new pick must not tear down."""
-    pin = _current_pin()
-    if pin is not None and pin is not session_before:
+    pin = _pin_registered_since(session_before)
+    if pin is not None:
         _end_session_if(pin)
 
 
-def _build_playable_item(stream, stype, sid, item_meta, video_id):
+def _build_playable_item(stream, stype, sid, item_meta, video_id, resume=None):
     """Body of `_resolve_playable_item`: `(url, list_item)` or
-    `(None, None)`, owning the "Preparing stream" dialog."""
+    `(None, None)`, owning the "Preparing stream" dialog. `resume` is
+    forwarded to the torrent pre-buffer."""
     stream = stream or {}
     behavior_hints = stream.get('behaviorHints') or {}
     title = behavior_hints.get('filename') or stream.get('title') or stream.get('name') or ''
@@ -1568,7 +1914,7 @@ def _build_playable_item(stream, stype, sid, item_meta, video_id):
         )
         if prebuffer_stream:
             proceed, url, resolved_filename = _prebuffer_torrent(
-                server, prebuffer_stream, url, dialog, monitor, item_meta=item_meta,
+                server, prebuffer_stream, url, dialog, monitor, item_meta=item_meta, resume=resume,
             )
             if not proceed:
                 return None, None
@@ -1656,15 +2002,16 @@ def play(handle, stream, stype, sid, item_meta=None, video_id=None):
     `video_id` (optional) is forwarded to `_resolve_playable_item()`
     unchanged - see that function's docstring.
     """
+    pin_before = _current_pin()
     _url, list_item = _resolve_playable_item(stream, stype, sid, item_meta=item_meta, video_id=video_id)
     if list_item is None:
         xbmcplugin.setResolvedUrl(handle, False, xbmcgui.ListItem())
         return
     xbmcplugin.setResolvedUrl(handle, True, list_item)
-    _watch_playback_end()
+    _watch_playback_end(_pin_registered_since(pin_before))
 
 
-def play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None):
+def play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None, resume=None, on_resume=None):
     """Resolve `stream` and hand it DIRECTLY to `xbmc.Player()` - the
     custom-window path (`lib.ui.streamswindow`), where there is no
     `ADDON_HANDLE`/GetDirectory call to satisfy. Returns True if
@@ -1680,10 +2027,14 @@ def play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None
     exception it raises is logged at LOGWARNING and swallowed - a broken
     hook must never prevent playback that has already been resolved.
 
-    `video_id` (optional) is forwarded to `_resolve_playable_item()`
+    `video_id`, `resume` (optional `(position_ms, duration_ms)`, set by a
+    stall recovery) and `on_resume` are forwarded to `_resolve_playable_item()`
     unchanged - see that function's docstring.
     """
-    url, list_item = _resolve_playable_item(stream, stype, sid, item_meta=item_meta, video_id=video_id)
+    pin_before = _current_pin()
+    url, list_item = _resolve_playable_item(
+        stream, stype, sid, item_meta=item_meta, video_id=video_id, resume=resume, on_resume=on_resume,
+    )
     if list_item is None:
         return False
     if on_ready is not None:
@@ -1692,5 +2043,5 @@ def play_direct(stream, stype, sid, item_meta=None, on_ready=None, video_id=None
         except Exception as exc:  # noqa: BLE001 - a hook failure must never block playback
             log('player: on_ready hook failed: %r' % (exc,), xbmc.LOGWARNING)
     xbmc.Player().play(url, list_item)
-    _watch_playback_end()
+    _watch_playback_end(_pin_registered_since(pin_before))
     return True

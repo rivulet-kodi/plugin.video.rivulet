@@ -734,7 +734,7 @@ def test_start_with_pairs_calls_domodal_and_returns_played(load_streamswindow, m
     pairs = [({'raw': 'A'}, {'url': 'https://a.example/a.mp4'})]
     monkeypatch.setattr(
         ctx.player, 'play_direct',
-        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None: True,
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: True,
     )
 
     # The fake doModal() is a no-op counter; simulate what a real modal event

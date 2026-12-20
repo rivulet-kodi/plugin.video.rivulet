@@ -1615,3 +1615,7 @@ msgstr "Aucun détail trouvé pour ce titre"
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr "Ne pas trier"
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr "Lecture bloquée à %s, mise en mémoire tampon en cours"

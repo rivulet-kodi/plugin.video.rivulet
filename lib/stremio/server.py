@@ -489,6 +489,24 @@ class ServerClient:
         except Exception:  # noqa: BLE001 - best-effort cleanup
             return False
 
+    def torrent_stats(self, info_hash, file_idx=None, timeout=3):
+        """Best-effort `GET /{ih}/stats.json` (or `/{ih}/{fileIdx}/stats.json`
+        with a known file index): True when the engine answered. rivulet-engine
+        counts the request as use of the torrent - it refreshes the idle clock
+        that evicts a torrent with no open reader (and its downloaded pieces)
+        - which is why `lib.ui.player` polls it while a paused video holds a
+        torrent open, as stremio-core's player does. Never raises."""
+        if requests is None or self.session is None:
+            return False
+        normalized = normalize_info_hash(info_hash) or str(info_hash).lower()
+        path = '%s/%s' % (self.base_url, normalized)
+        if file_idx is not None and file_idx != UNKNOWN_FILE_IDX:
+            path = '%s/%s' % (path, _clean_file_idx(file_idx))
+        try:
+            return bool(self.session.get(path + '/stats.json', timeout=timeout).ok)
+        except Exception:  # noqa: BLE001 - best-effort keep-alive
+            return False
+
     @staticmethod
     def _tr_query(trackers):
         """`?tr=...&tr=...` for `trackers` (normalized and encoded the way

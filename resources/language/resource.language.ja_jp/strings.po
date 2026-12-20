@@ -1615,3 +1615,7 @@ msgstr "このタイトルの詳細が見つかりません"
 msgctxt "#30673"
 msgid "Do not sort"
 msgstr "並べ替えない"
+
+msgctxt "#30674"
+msgid "Playback stalled at %s, buffering again"
+msgstr "%s で再生が停止しました。再度バッファリングしています"

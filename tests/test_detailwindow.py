@@ -614,7 +614,7 @@ def test_episode_row_code_and_title_are_separate_properties_and_label_stays_comb
 # DetailWindow._build_episode_items() - watched_percent Property (the
 # localized '%d%% WATCHED' text, WATCHED_STRING_ID/30212) + legacy
 # resumetime/totaltime video info, from the local Store.get_progress()
-# cache (mirrors lib.ui.player._maybe_resume_offset_ms()'s own shape/guard).
+# cache (mirrors lib.ui.player._maybe_resume_point()'s own shape/guard).
 # A test that never wires a fake store (most of this file) exercises the
 # real lazy get_store() and gets back nothing useful in this sandbox (no
 # real Kodi profile directory) - _episode_progress()'s own broad
