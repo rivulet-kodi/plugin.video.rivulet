@@ -95,12 +95,14 @@ SHUTDOWN_HEADER = "X-Rivulet-Bridge-Shutdown"
 #: local constant, deliberately not shared, since this runs on low-power
 #: ARM boxes) applied to Stream4Me's channel count instead of Rivulet's
 #: own addon count.
-#: Six, not four: after `bh.channels_for_type()` filtering a request fans
-#: out to about nine searchable channels, so six workers finish in two
-#: rounds inside `_REQUEST_BUDGET_SECONDS` where four needed three. The
-#: work is network-bound (threads mostly wait on sockets), so this stays
-#: cheap on the low-power ARM boxes this runs on.
-_MAX_CHANNEL_WORKERS = 6
+#: Twelve: after `bh.channels_for_type()` filtering a request fans out to
+#: twelve searchable channels (Stream4Me 1.7.8), so every channel starts
+#: at once. With six, the second round (alphabetical, so toonitalia and
+#: its 6 s search last) started too late to finish inside
+#: `_REQUEST_BUDGET_SECONDS`, and its streams only reached a second
+#: request. The work is network-bound (threads mostly wait on sockets),
+#: so this stays cheap on the low-power ARM boxes this runs on.
+_MAX_CHANNEL_WORKERS = 12
 #: How long a timed-out fan-out may keep running in the background to
 #: finish and cache its complete result (see `_cache_late()`).
 _LATE_COMPLETION_SECONDS = 60.0
@@ -550,11 +552,21 @@ def _resolve_streams_for_server_item(channel_id, server_item):
     `bh.adaptive_manifest_type()`), and any subtitle url (see
     `bh.subtitle_url_from_entry()`). `mega` items are deferred instead of
     resolved here -- see `_shape_mega_stream()`."""
-    server = getattr(server_item, "server", "") or ""
-    raw_url = getattr(server_item, "url", "") or ""
-    if not server or not raw_url or not bh.is_servable(server, raw_url):
+    if not getattr(server_item, "server", "") or not getattr(server_item, "url", ""):
         return []
     quality = getattr(server_item, "quality", None)
+    played = _channel_play(channel_id, server_item)
+    if played is None:
+        return []
+    server_item, video_urls = played
+    server = getattr(server_item, "server", "") or ""
+    raw_url = getattr(server_item, "url", "") or ""
+    quality = getattr(server_item, "quality", None) or quality
+    if video_urls is not None:
+        page_url, _page_headers = bh.split_kodi_url(raw_url)
+        return _shape_video_urls(channel_id, server, server_item, page_url, quality, video_urls)
+    if not server or not raw_url or not bh.is_servable(server, raw_url):
+        return []
     if server == "torrent":
         # Stream4Me's torrent "resolver" only echoes the url back (to hand
         # it to Elementum); Rivulet streams a magnet itself.
@@ -576,6 +588,45 @@ def _resolve_streams_for_server_item(channel_id, server_item):
         return []
     if not video_exists or not video_urls:
         return []
+    return _shape_video_urls(channel_id, server, server_item, page_url, quality, video_urls)
+
+
+def _channel_play(channel_id, server_item):
+    """Run the channel's own `play()` hook on a server item, the step
+    Stream4Me's `launcher.play()` takes before resolving anything:
+    cineblog01 unwraps its stayonline.pro links there, 1337x fetches the
+    magnet from the torrent's page, animesaturn resolves its own embeds.
+    Without it those items reach the server resolver as the wrong url and
+    yield nothing.
+
+    Returns `(item, None)` to resolve `item` normally, `(item, video_urls)`
+    when `play()` already produced playable urls (launcher.py's "list of
+    lists" case), or `None` when `play()` raised or returned nothing (the
+    launcher shows "no playable url" for that item). A channel without
+    `play()`, or an item whose action isn't "play", passes through. The
+    module is already imported: `_find_videos()` produced this item."""
+    if getattr(server_item, "action", "play") != "play":
+        return server_item, None
+    module = sys.modules.get("channels.%s" % channel_id)
+    play = getattr(module, "play", None)
+    if play is None:
+        return server_item, None
+    try:
+        result = play(server_item) or []
+    except Exception as exc:  # noqa: BLE001 - never abort the request over one channel's play hook
+        _log("channel %s play failed: %r" % (channel_id, exc), level_error=True)
+        return None
+    if not result:
+        return None
+    first = result[0]
+    if isinstance(first, (list, tuple)):
+        return server_item, list(result)
+    return first, None
+
+
+def _shape_video_urls(channel_id, server, server_item, page_url, quality, video_urls):
+    """Shape a resolver's (or a channel `play()`'s) `video_urls` into
+    Stremio streams; see `_resolve_streams_for_server_item()`."""
     user_agent = _browser_user_agent()
     referer = getattr(server_item, "referer", "")
     manifest = getattr(server_item, "manifest", "")

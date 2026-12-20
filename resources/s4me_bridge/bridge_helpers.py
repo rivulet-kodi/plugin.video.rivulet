@@ -229,17 +229,49 @@ def pick_episode(episodes, season, episode):
     Split out of the `episodios()` CALL itself (`bridge.py`'s
     `_episodes_list()`) so the list can be cached at show level -- see
     `match_cache_key()` -- while this pure season/episode match stays
-    independently testable."""
+    independently testable.
+
+    Some channels (cineblog01) leave season/episode unset and only name
+    the episode, e.g. `Show.S02E09.ITA.WEB.mp4`; those fall back to
+    `season_episode_from_title()`, as Stream4Me's own library does."""
+    wanted = (_as_int(season), _as_int(episode))
     for ep_item in episodes or []:
         ep_labels = getattr(ep_item, "infoLabels", {}) or {}
-        ep_season = str(label_value_or(
-            ep_labels.get("season"), getattr(ep_item, "season", ""),
-        ))
-        ep_episode = str(label_value_or(
-            ep_labels.get("episode"), getattr(ep_item, "episode", ""),
-        ))
-        if ep_season == str(season) and ep_episode == str(episode):
+        found = (
+            _as_int(label_value_or(ep_labels.get("season"), getattr(ep_item, "season", ""))),
+            _as_int(label_value_or(ep_labels.get("episode"), getattr(ep_item, "episode", ""))),
+        )
+        if None in found:
+            found = season_episode_from_title(getattr(ep_item, "title", "")) or found
+        if found == wanted:
             return ep_item
+    return None
+
+
+def _as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+#: Stream4Me's `scrapertools.get_season_and_episode()` patterns, in its
+#: order: `1x01`/`1-01`, `1×01`, `S01E01`/`T01E01`, and `stagione 1 ep 1`
+#: or `puntata 1` (season 1 when only the episode is named).
+_SEASON_EPISODE_PATTERNS = tuple(re.compile(p, re.I) for p in (
+    r"(?:[^\w]|^)(\d+)\s*[x-]\s*(\d+)(?:[^\w]|$)",
+    r"(\d+)\s*×\s*(\d+)",
+    r"(?:s|t)(\d+)[ .]?(?:e|Ep\.?)(\d+)",
+    r"(?:(?:stag|season|stagione\w*)\s*(\d+))?\s*(?:ep|epi|epis|episod[ioe]?|puntata)[ .-]*(\d+)",
+))
+
+
+def season_episode_from_title(title):
+    """`(season, episode)` ints parsed from an episode title, or `None`."""
+    for pattern in _SEASON_EPISODE_PATTERNS:
+        match = pattern.search(title or "")
+        if match:
+            return int(match.group(1) or 1), int(match.group(2))
     return None
 
 
