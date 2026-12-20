@@ -1445,3 +1445,58 @@ def test_newer_local_playback_is_not_overwritten_by_the_finishing_push():
             'position_ms': 5000, 'duration_ms': 100000, 'updated_at': '2999-01-01T00:00:00Z'}
         spawner.targets[0]()
     assert store.progress_rows[('series', 'tt1', 'tt1:1:1')]['position_ms'] == 5000
+
+
+# --- playback speed in the watched-time cap ----------------------------------
+
+
+@pytest.mark.parametrize("label, expected", [
+    ("1.00", 1.0), ("1.50", 1.5), ("2", 2.0), ("0.00", 1.0), ("-2.00", 1.0), ("0.75", 1.0),
+    ("", 1.0), (None, 1.0), ("fast", 1.0), ("nan", 1.0), ("inf", 1.0), ("64.00", 32.0),
+])
+def test_parse_play_speed_never_goes_below_one_or_above_the_ceiling(label, expected):
+    assert service_runner.parse_play_speed(label) == expected
+
+
+def _two_pushes_90s_apart(monkeypatch, speeds, jump_s):
+    """Pushes at t0 and t90 s; the position moves `jump_s` between them and
+    the play-speed label reads each of `speeds` on the ticks in between."""
+    clock = _Clock(monkeypatch)
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'])
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _StatefulAPI(datastore_get_result=[_account_record(timeOffset=0, duration=1_000_000)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        env.player_is_playing = True
+        env.player_get_total_time = 1000.0
+        env.player_get_time = 100.0
+        player.sample_if_playing()  # t0
+        for label in speeds:
+            clock.advance(30)
+            env.info_labels['Player.PlaySpeed'] = label
+            env.player_get_time += jump_s / len(speeds)
+            player.sample_if_playing()
+    return api.datastore_put_calls, player
+
+
+def test_a_tempo_interval_counts_fully(monkeypatch):
+    # 135 s of position in 90 s of clock: only possible at 1.5x.
+    puts, _ = _two_pushes_90s_apart(monkeypatch, ['1.50', '1.50', '1.50'], jump_s=135)
+    assert puts[-1][2][0]['state']['timeWatched'] == 135000
+
+
+def test_a_seek_at_normal_speed_still_counts_nothing(monkeypatch):
+    puts, _ = _two_pushes_90s_apart(monkeypatch, ['1.00', '1.00', '1.00'], jump_s=135)
+    assert puts[-1][2][0]['state']['timeWatched'] == 0
+
+
+def test_a_brief_fast_forward_between_pushes_widens_the_cap(monkeypatch):
+    """Not the pushing tick: the speed is sampled on every tick."""
+    puts, _ = _two_pushes_90s_apart(monkeypatch, ['1.00', '4.00', '1.00'], jump_s=150)
+    assert puts[-1][2][0]['state']['timeWatched'] == 150000
+
+
+def test_the_speed_is_forgotten_once_a_push_landed(monkeypatch):
+    puts, player = _two_pushes_90s_apart(monkeypatch, ['1.50', '1.50', '1.50'], jump_s=135)
+    assert player._push_mark._speeds == []
+    assert len(puts) == 2

@@ -153,7 +153,8 @@ def dismiss_continue(auth, item_id):
     0 on the account's CURRENT record, read fresh as `dismiss_live` does,
     through `push_write`. Without it the account keeps the offset and every
     other Stremio client (and the next library pull here) still lists the
-    title. The record itself stays. No record: nothing to dismiss; a failed
+    title. The record itself stays, with any pending write of this process
+    (`apply_library_writes`) laid over the lookup first. No record: nothing to dismiss; a failed
     lookup tells the viewer (#30302) and returns False.
     """
     from lib import library
@@ -166,9 +167,14 @@ def dismiss_continue(auth, item_id):
     if not fresh_ok:
         notify(L(30302))
         return False
-    if not isinstance(fresh, dict):
+    # The lookup can predate a write this process already pushed (a mark
+    # as watched a moment ago): lay the pending write over it, as the other
+    # readers do, so the rewind changes the offset and nothing else.
+    current = [entry for entry in apply_library_writes([fresh] if isinstance(fresh, dict) else [])
+               if isinstance(entry, dict) and entry.get('_id') == item_id]
+    if not current:
         return True
-    return push_write(auth, library.rewind_item(fresh))
+    return push_write(auth, library.rewind_item(current[0]))
 
 
 def clear_library_writes():

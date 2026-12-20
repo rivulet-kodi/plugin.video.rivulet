@@ -34,6 +34,7 @@ This module is split in two halves:
 
 import collections
 import datetime
+import math
 import os
 import shutil
 import subprocess
@@ -1036,6 +1037,14 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 except Exception as exc:  # noqa: BLE001 - getTime()/getTotalTime() must never crash the service
                     log_fn(xbmc_module.LOGWARNING, "playback sample failed: %r" % (exc,))
                     return
+                if self._push_mark is not None:
+                    # Every tick, not only the pushing ones: a fast-forward
+                    # or tempo change lasting a few seconds between two
+                    # pushes still moved the position faster than the clock.
+                    self._push_mark.note_speed(
+                        datetime.datetime.now(datetime.timezone.utc),
+                        parse_play_speed(xbmc_module.getInfoLabel("Player.PlaySpeed")),
+                    )
                 previous = self._last_sample if self._last_sample and self._last_sample[0] == key else None
                 if previous is not None and duration_ms > 0 and position_ms > previous[1]:
                     self._progressed = True
@@ -1151,7 +1160,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             read the rewound record, restore its offset and stamp it
             watched again, on every client. The elapsed time handed to the
             merge runs from `mark`, the last point that reached the
-            account, and `mark` moves only once the write succeeded.
+            account, and `mark` moves only once the write succeeded. The
+            speed handed to it is the fastest `mark` saw up to the sample.
             A push that finishes the playback also settles this device's
             own progress row (`_settle_finished_progress`)."""
             if not sync_enabled_fn():
@@ -1166,8 +1176,11 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                     log_fn(xbmc_module.LOGDEBUG, "library push dropped: title dismissed from Continue since the sample")
                     return
             elapsed_ms = None
-            if mark is not None and mark.at is not None:
-                elapsed_ms = max(0, int((sampled_at - mark.at).total_seconds() * library.MS_PER_SECOND))
+            speed = 1.0
+            if mark is not None:
+                speed = mark.speed_until(sampled_at)
+                if mark.at is not None:
+                    elapsed_ms = max(0, int((sampled_at - mark.at).total_seconds() * library.MS_PER_SECOND))
             try:
                 existing = api.datastore_get(auth["authKey"], ids=[context["id"]], all=False)
                 base = existing[0] if existing else library.build_library_item({
@@ -1184,11 +1197,11 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                     merged = library.merge_playback(
                         base, position_ms, duration_ms, video_id=context.get("video_id"),
                         video_ids=context.get("video_ids"), next_video_id=context.get("next_video_id"),
-                        elapsed_ms=elapsed_ms, final=final, progressed=progressed, failed=failed,
+                        elapsed_ms=elapsed_ms, speed=speed, final=final, progressed=progressed, failed=failed,
                     )
                 api.datastore_put(auth["authKey"], [merged])
-                if mark is not None and (mark.at is None or sampled_at > mark.at):
-                    mark.at = sampled_at
+                if mark is not None:
+                    mark.advance(sampled_at)
             except Exception as exc:  # noqa: BLE001 - a Stremio API hiccup must never interrupt playback or crash the service
                 log_fn(xbmc_module.LOGWARNING, "library push failed: %r" % (exc,))
                 return
@@ -1224,15 +1237,63 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
     return _RivuletPlayer()
 
 
+#: Ceiling of the playback speed that widens the watched-time cap. Kodi's
+#: fast-forward tops out at 32x, and a label that claims more is garbage: a
+#: wrong factor would admit real seeks as watched time.
+MAX_PLAYBACK_SPEED = 32.0
+
+
+def parse_play_speed(label):
+    """The factor of Kodi's ``Player.PlaySpeed`` label (``"1.00"``,
+    ``"1.50"`` for tempo, ``"4.00"`` for fast-forward), clamped to
+    ``[1, MAX_PLAYBACK_SPEED]``. A missing, unparseable or non-finite label,
+    a pause (0) and a rewind (negative) all read as 1: the cap only ever
+    widens, and a wrong guess upward would count a seek as time watched."""
+    try:
+        speed = float(label)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(speed) or speed < 1.0:  # NaN/inf, pause, rewind
+        return 1.0
+    return min(speed, MAX_PLAYBACK_SPEED)
+
+
 class _PersistedMark:
     """One playback's "last point the account has" clock (see
-    `_RivuletPlayer._push_mark`). A plain mutable cell: it is shared by the
-    sampling thread, which creates it, and the push worker, which moves it."""
+    `_RivuletPlayer._push_mark`). A plain mutable cell shared by the sampling
+    thread, which creates it and notes speeds, and the push worker, which
+    moves it.
 
-    __slots__ = ("at",)
+    It also carries the fastest play speed seen since that point. The cap on
+    watched time per push interval is `elapsed * speed`, so a tempo or
+    fast-forward interval counts fully only when the speed is known. A push
+    reads the speeds up to ITS sample (`speed_until`); once it landed,
+    `advance` forgets those and keeps what was noted after the sample, which
+    belongs to the next interval. Only speeds above 1 are kept (1 is the
+    default), so the list stays empty in the usual case."""
+
+    __slots__ = ("at", "_speeds", "_lock")
 
     def __init__(self, at):
         self.at = at
+        self._speeds = []
+        self._lock = threading.Lock()
+
+    def note_speed(self, taken_at, speed):
+        if speed > 1.0:
+            with self._lock:
+                self._speeds.append((taken_at, speed))
+
+    def speed_until(self, sampled_at):
+        with self._lock:
+            return max((speed for taken_at, speed in self._speeds if taken_at <= sampled_at), default=1.0)
+
+    def advance(self, sampled_at):
+        """The account now has everything up to `sampled_at`."""
+        with self._lock:
+            if self.at is None or sampled_at > self.at:
+                self.at = sampled_at
+            self._speeds = [(taken_at, speed) for taken_at, speed in self._speeds if taken_at > sampled_at]
 
 
 class ProgressPuller:
