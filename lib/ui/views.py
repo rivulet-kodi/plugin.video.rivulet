@@ -755,6 +755,23 @@ def _follow_pages(transport, ctype, cid, base_extra, served, page_size, seen, hi
     notify(message)
 
 
+def refuse_addon_change(store):
+    """True (after notifying `L(30675)`) when the signed-in profile may
+    not change the account's addons; call it BEFORE touching the store.
+
+    Mirrors stremio-core's InstallAddon/UninstallAddon/UpgradeAddon
+    handlers (src/models/ctx/update_profile.rs:193, :235, :457), which
+    answer `UserAddonsAreLocked` and leave the profile unchanged when
+    `can_manage_addons` (update_profile.rs:705, `api.can_manage_addons`)
+    is false. Refusing up front, rather than editing locally and
+    skipping the push, keeps the next account pull from silently
+    undoing the change."""
+    if can_manage_addons(store.get_auth()):
+        return False
+    notify(L(30675))
+    return True
+
+
 def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, removed_url=None):
     """Best-effort push of the local addon collection back to Stremio's
     remote sync API when the user is logged in. A failed push is

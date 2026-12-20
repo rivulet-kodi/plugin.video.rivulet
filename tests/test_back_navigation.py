@@ -477,6 +477,9 @@ def test_back_during_the_addon_manifest_fetch_installs_nothing(load_ui, monkeypa
     installs = []
 
     class _Store:
+        def get_auth(self):
+            return None
+
         def install_addon(self, *args):
             installs.append(args)
 
