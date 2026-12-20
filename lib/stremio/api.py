@@ -7,7 +7,8 @@ Pure Python -- no ``xbmc*`` imports. Every call is a POST to
 ``https://api.strem.io/api/<method>`` with a JSON body, mirroring
 stremio-core's ``APIRequest``/``DatastoreRequest`` wire format
 (src/types/api/{request,response}.rs -- verified against stremio-core's
-own unit test fixtures in src/unit_tests/ctx/authenticate.rs). The server
+own unit test fixtures in src/unit_tests/ctx/authenticate.rs; refs re-verified
+against stremio-core 0.71.2, 5cddc90a). The server
 answers with either ``{"result": ...}`` or ``{"error": {"message": ...,
 "code": ...}}``.
 
@@ -51,6 +52,28 @@ class ApiError(Exception):
         for "this credential is no longer valid", regardless of the JSON
         body's own (undocumented) error scheme."""
         return self.status_code in (401, 403)
+
+
+def can_manage_addons(auth):
+    """Whether the logged-in profile may write the addon collection.
+
+    Mirrors stremio-core 0.71.2 `can_manage_addons`
+    (src/models/ctx/update_profile.rs:705, 5cddc90a): true without
+    auth; otherwise `user.premium_prefs.userProfiles[user._id]
+    .canManageAddons`, defaulting to true when any link is absent.
+    Upstream refuses SetAddons/AddAddon/RemoveAddon (`AddonAction`,
+    src/types/api/request.rs:50) when it is false.
+    """
+    user = auth.get("user") if isinstance(auth, dict) else None
+    if not isinstance(user, dict):
+        return True
+    prefs = user.get("premium_prefs")
+    profiles = prefs.get("userProfiles") if isinstance(prefs, dict) else None
+    data = profiles.get(user.get("_id")) if isinstance(profiles, dict) else None
+    if not isinstance(data, dict):
+        return True
+    return data.get("canManageAddons") is not False
+
 
 
 class StremioAPI:
@@ -155,7 +178,7 @@ class StremioAPI:
         `lib.library.build_library_item`/`lib.library.merge_playback`) --
         this method only wraps them in the `datastorePut` envelope. Wire
         shape pinned by stremio-core's own unit test fixture
-        (src/unit_tests/ctx/add_to_library.rs:35-37):
+        (src/unit_tests/ctx/add_to_library.rs:33):
             POST /api/datastorePut
             {"authKey": ..., "collection": ..., "changes": [...]}
         """
@@ -169,15 +192,15 @@ class StremioAPI:
         without downloading full records -- `[[id, mtime_epoch_ms], ...]`.
 
         `datastoreMeta` takes no body fields beyond authKey/collection
-        (src/types/api/request.rs:332-334's `DatastoreCommand::Meta` unit
+        (src/types/api/request.rs:499's `DatastoreCommand::Meta` unit
         variant, confirmed by the pinned
         `{"authKey":"auth_key","collection":"libraryItem"}` body in
-        src/unit_tests/ctx/sync_library_with_api.rs:160-162). Each
+        src/unit_tests/ctx/sync_library_with_api.rs:148-150). Each
         response entry is a plain 2-element JSON array on the wire --
         stremio-core deserializes it as the tuple struct
         `LibraryItemModified(String, DateTime<Utc>)` with
         `#[serde(with = "ts_milliseconds")]` (src/types/api/response.rs:
-        78-82), i.e. the second element is milliseconds-since-epoch, not
+        83-86), i.e. the second element is milliseconds-since-epoch, not
         an ISO string.
         """
         result = self._call("datastoreMeta", {"authKey": auth_key, "collection": collection})

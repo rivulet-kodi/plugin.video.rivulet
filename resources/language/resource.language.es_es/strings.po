@@ -1619,3 +1619,7 @@ msgstr "No ordenar"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "La reproducción se detuvo en %s, cargando de nuevo"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "Este perfil no puede cambiar los complementos de la cuenta"

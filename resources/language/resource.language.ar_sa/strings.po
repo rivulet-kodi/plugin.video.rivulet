@@ -1619,3 +1619,7 @@ msgstr "بدون ترتيب"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "توقف التشغيل عند %s، جارٍ التخزين المؤقت مجددًا"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "لا يمكن لهذا الملف الشخصي تغيير الإضافات في الحساب"

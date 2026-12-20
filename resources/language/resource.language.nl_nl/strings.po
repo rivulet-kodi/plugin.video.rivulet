@@ -1619,3 +1619,7 @@ msgstr "Niet sorteren"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "Afspelen bleef hangen op %s, opnieuw bufferen"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "Dit profiel kan de add-ons van het account niet wijzigen"

@@ -1619,3 +1619,7 @@ msgstr "Ne pas trier"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "Lecture bloquée à %s, mise en mémoire tampon en cours"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "Ce profil ne peut pas modifier les modules du compte"

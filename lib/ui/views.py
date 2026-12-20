@@ -34,7 +34,7 @@ from lib.stremio.addons import (
     addon_error_detail,
     safe_url_for_log,
 )
-from lib.stremio.api import ApiError, StremioAPI
+from lib.stremio.api import ApiError, StremioAPI, can_manage_addons
 from lib.stremio.contentrating import filter_metas, is_adult_catalog
 from lib.ui import addonsync, compat, dialogs, router, urlutil
 from lib.ui.compat import L, log, notify
@@ -788,6 +788,9 @@ def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, re
     already happened and the next sync pushes the whole collection
     anyway (it is a full-collection set, not a delta).
 
+    A profile whose `canManageAddons` is false (`api.can_manage_addons`) is pulled but never pushed, like stremio-core
+    which refuses the write; user-initiated calls notify and return False.
+
     `removed_url` names an addon just uninstalled locally, so the
     pull-before-push does not union it straight back from the account."""
     from lib.store import ConcurrentUpdateError
@@ -797,6 +800,7 @@ def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, re
         if notify_success:
             notify(L(30020))
         return False
+    can_push = can_manage_addons(auth)
     try:
         auth_key = auth.get('authKey')
 
@@ -807,6 +811,8 @@ def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, re
             # ApiError before anything is pushed.
             api = StremioAPI()
             addonsync.pull_account_addons(store, api, auth_key, removed_url)
+            if not can_push:
+                return
             payload = []
             for descriptor in store.get_addons():
                 flags = descriptor.get('flags')
@@ -846,6 +852,13 @@ def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, re
         # that may lack remote-only addons.
         log('views._sync_addons_if_logged_in: pull merge failed: %r' % (exc,), xbmc.LOGERROR)
         notify(L(30035))
+        return False
+    if not can_push:
+        # Pulled, but the profile may not change the account's addons
+        # (stremio-core update_profile.rs:705): tell the user their
+        # local change stays on this device.
+        if notify_success or cancellable:
+            notify(L(30675))
         return False
     if notify_success:
         notify(L(30034))

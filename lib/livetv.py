@@ -26,6 +26,8 @@ is engine-specific.
 
 import datetime
 
+from lib.stremio.hints import manifest_hint
+
 #: The refresh period of a live schedule and of a guide page
 #: (`LIVE_SCHEDULE_REFRESH_INTERVAL` in stremio-core's meta_details.rs).
 REFRESH_SECONDS = 15 * 60
@@ -159,9 +161,9 @@ def refresh_interval(videos, now, failed=False):
 
 
 def is_epg_provider(manifest):
-    """Whether the manifest's `behaviorHints.epgProvider` is true."""
-    hints = manifest.get("behaviorHints") if isinstance(manifest, dict) else None
-    return isinstance(hints, dict) and hints.get("epgProvider") is True
+    """Whether the manifest's `behaviorHints.epgProvider` is true (a bool or
+    the string "true", like upstream `BoolOrString`, manifest.rs:485-540)."""
+    return manifest_hint(manifest, "epgProvider")
 
 
 def _extra_names(catalog):

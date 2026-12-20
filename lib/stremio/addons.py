@@ -524,7 +524,9 @@ class AddonClient:
                     'GET %s returned a malformed %s envelope' % (safe, field),
                     category='invalid JSON',
                 )
-            return value
+            # Upstream `VecSkipError` (response.rs) drops items that fail
+            # to deserialize rather than failing the whole response.
+            return [item for item in value if isinstance(item, dict)]
         if value is not None and not isinstance(value, dict):
             raise AddonError(
                 'GET %s returned a malformed %s envelope' % (safe, field), category='invalid JSON'

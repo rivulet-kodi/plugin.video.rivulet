@@ -513,3 +513,21 @@ def test_module_has_no_xbmc_import():
     this file, since none of them install kodi stubs."""
     source = inspect.getsource(addoncatalogs)
     assert not re.search(r"^\s*(import|from)\s+xbmc", source, re.MULTILINE)
+
+
+def test_descriptor_state_reads_string_boolean_configuration_required():
+    """Upstream `BoolOrString` (manifest.rs:485-540) accepts "true"/"false"."""
+    def state(value):
+        return descriptor_state(
+            {"transportUrl": "https://y/manifest.json", "manifest": {"id": "y", "behaviorHints": {"configurationRequired": value}}},
+            [],
+        )
+
+    assert state("true") == STATE_NEEDS_CONFIGURATION
+    assert state("false") != STATE_NEEDS_CONFIGURATION
+
+
+def test_descriptor_state_tolerates_non_dict_behavior_hints():
+    for hints in ("x", ["configurationRequired"], 5, True):
+        descriptor = {"transportUrl": "https://y/manifest.json", "manifest": {"id": "y", "behaviorHints": hints}}
+        assert descriptor_state(descriptor, []) != STATE_NEEDS_CONFIGURATION

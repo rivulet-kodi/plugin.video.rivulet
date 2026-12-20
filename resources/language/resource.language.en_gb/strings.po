@@ -1619,3 +1619,7 @@ msgstr ""
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr ""
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr ""

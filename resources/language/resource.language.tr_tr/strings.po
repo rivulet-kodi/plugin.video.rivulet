@@ -1619,3 +1619,7 @@ msgstr "Sıralama yapma"
 msgctxt "#30674"
 msgid "Playback stalled at %s, buffering again"
 msgstr "Oynatma %s konumunda takıldı, yeniden arabelleğe alınıyor"
+
+msgctxt "#30675"
+msgid "This profile cannot change account addons"
+msgstr "Bu profil hesap eklentilerini değiştiremez"

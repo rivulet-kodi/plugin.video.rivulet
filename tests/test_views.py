@@ -2008,3 +2008,55 @@ def test_login_with_the_phone_backed_out_stores_nothing(load_views, monkeypatch)
 
     assert store.auth_set_calls == []
     assert 'Container.Refresh' not in ctx.env.executed_builtins
+
+
+def _profile_auth(can_manage):
+    return {
+        'authKey': 'abc123',
+        'user': {'_id': 'u1', 'premium_prefs': {'userProfiles': {'u1': {'canManageAddons': can_manage}}}},
+    }
+
+
+def test_sync_skips_push_but_still_pulls_when_profile_cannot_manage_addons(load_views):
+    """stremio-core update_profile.rs:705 refuses addon writes for such a
+    profile: the account collection is pulled, never replaced."""
+    ctx = load_views()
+    views = ctx.views
+    store = FakeStore(addons=[{'transportUrl': 't1', 'flags': {}}], auth=_profile_auth(False))
+    api = FakeStremioAPI(addon_collection_result=[])
+    pulls = []
+    real_get = api.addon_collection_get
+    api.addon_collection_get = lambda key: pulls.append(key) or real_get(key)
+    _wire_data_layer(views, store, FakeAddonClient())
+    _wire_api(views, api)
+
+    assert views._sync_addons_if_logged_in(store, cancellable=False) is False
+
+    assert pulls == ['abc123']
+    assert api.addon_collection_set_calls == []
+
+
+def test_user_initiated_refused_push_notifies(load_views):
+    ctx = load_views()
+    views = ctx.views
+    store = FakeStore(addons=[{'transportUrl': 't1', 'flags': {}}], auth=_profile_auth(False))
+    _wire_data_layer(views, store, FakeAddonClient())
+    _wire_api(views, FakeStremioAPI())
+
+    views.sync_addons_now()
+
+    assert ctx.env.notifications[-1][1] == 'STR30675'
+
+
+def test_sync_pushes_when_profile_can_manage_addons_or_flag_absent(load_views):
+    for auth in (_profile_auth(True), {'authKey': 'abc123', 'user': {'_id': 'u1'}}):
+        ctx = load_views()
+        views = ctx.views
+        store = FakeStore(addons=[{'transportUrl': 't1', 'flags': {}}], auth=auth)
+        api = FakeStremioAPI()
+        _wire_data_layer(views, store, FakeAddonClient())
+        _wire_api(views, api)
+
+        views.sync_addons_now()
+
+        assert len(api.addon_collection_set_calls) == 1
