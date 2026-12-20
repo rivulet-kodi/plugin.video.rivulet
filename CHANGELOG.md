@@ -4,6 +4,16 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.50.0
+
+- Fix: finishing an episode now moves Continue Watching on to the next episode on every Stremio client, and episodes watched in Rivulet get their tick in the official apps.
+- Fix: skipping ahead no longer counts as time watched, so a title you skipped through is not marked watched.
+- Fix: marking a title watched removes it from Continue Watching, and dismissing a title from Continue also removes it on your other devices.
+- Fix: binge mode no longer queues episodes that have not aired yet.
+- Fix: add-ons whose settings use "true"/"false" text are now read correctly, so their TV guide shows and they can be installed.
+- Stremio profiles that may not manage add-ons can no longer change them from Rivulet; a notice explains why.
+- Comes with rivulet-engine v0.36.0, installed automatically: offline-download support for Stremio apps and reverse-proxy path prefixes.
+
 ## v0.49.6
 
 - Fix: a torrent that stalls part-way through no longer skips to the next episode. Rivulet says so, re-buffers and resumes from where it stopped, up to three times before giving up.
