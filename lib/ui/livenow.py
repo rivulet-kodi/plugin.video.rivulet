@@ -6,7 +6,7 @@
 What the hero of a live item shows (Home's Live tab, the coverflow, the
 Search row): the CURRENT programme with its time span and progress, its
 overview as the plot, and the NEXT programme. The rules are
-stremio-core 0.66.0's, through `lib.livetv`: `programs_at`,
+stremio-core 0.71.2's (unchanged since 0.66.0), through `lib.livetv`: `programs_at`,
 `LIVE_SCHEDULE_REFRESH_INTERVAL` (15 min, 1 min once the schedule's
 coverage passed or a fetch failed) in `models/meta_details.rs`, and the
 guide in `models/live_tv_guide.rs`.

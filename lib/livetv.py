@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 M0Rf30
 # SPDX-License-Identifier: MIT
 
-"""Kodi-independent live-TV rules, ported from stremio-core 0.66.0.
+"""Kodi-independent live-TV rules, ported from stremio-core 0.66.0 (unchanged through 0.71.2, `5cddc90a`).
 
 Rivulet follows Stremio's own live-TV model so that it works with any
 Stremio live add-on and the engine's IPTV add-on works in the official
