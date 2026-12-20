@@ -34,6 +34,8 @@ from lib.stremio.server import (
 )
 from lib.stremio.streaminfo import escape_label
 from lib.stremio.subtitles import collect_subtitles, filter_subtitles
+from lib.stremio.watchedbitfield import sorted_video_ids
+from lib.ui.binge import next_video
 from lib.ui.compat import (
     ADDON,
     L,
@@ -388,6 +390,22 @@ def _record_now_playing(stype, sid, video_id, item_meta, resume_offset_ms):
             # artwork shape travels along for the Recent channels row.
             context['live'] = True
             context['posterShape'] = meta.get('posterShape')
+        elif stype == 'series' and video_id and isinstance(meta.get('videos'), list):
+            # What the service's final push needs and cannot look up: the
+            # series' video ids (the watched bit at 70%) and the video after
+            # this one (the credits advance), both upstream-shaped
+            # (`library.merge_playback`, `binge.next_video`).
+            context['video_ids'] = sorted_video_ids(meta['videos'])
+            try:
+                following = next_video(meta, video_id)
+            except Exception as exc:  # noqa: BLE001 - addon-controlled metadata must not cost the context below
+                # Without it only the credits advance is lost; skipping the
+                # whole record would also drop the progress tracking and the
+                # queued resume seek of a playback that is already resolved.
+                following = None
+                log('player: next episode lookup failed for %s/%s: %r' % (stype, sid, exc), xbmc.LOGWARNING)
+            if following is not None and following.get('id'):
+                context['next_video_id'] = following['id']
         store.set_now_playing(context)
         store.set_resume_offset_ms(resume_offset_ms)
     except Exception as exc:  # noqa: BLE001 - a broken store write must never block playback

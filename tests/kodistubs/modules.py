@@ -105,6 +105,9 @@ def make_xbmc(env, info_labels=None, cond_visibility=None):
     module.LOGERROR = 3
 
     labels = dict(info_labels or {})
+    #: Live view of the `xbmc.getInfoLabel()` answers, for a test that changes
+    #: one mid-run (e.g. `Player.PlaySpeed`).
+    env.info_labels = labels
     #: `xbmc.getCondVisibility()` fake: a plain dict of condition string ->
     #: bool (unlisted conditions default to False, matching a real Kodi
     #: with nothing special installed/enabled) - `lib.ui.player`'s

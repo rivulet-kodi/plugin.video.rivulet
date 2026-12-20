@@ -663,6 +663,39 @@ def test_remove_continue_never_writes_to_an_item_from_the_reset_shelf(load_homew
 
 
 
+def _continue_dismissal_setup(ctx, monkeypatch):
+    from lib.ui import dialogs, libraryaction
+    entries = [{'_id': 'tt9', 'name': 'Nine', 'type': 'movie', 'poster': 'p',
+                'state': {'timeOffset': 20000, 'duration': 100000}}]
+    win, store, _ = build(ctx, monkeypatch, auth={'authKey': 'k'}, library=entries)
+    monkeypatch.setattr(dialogs, 'confirm', lambda *_: True)
+    order = []
+    monkeypatch.setattr(libraryaction, '_lookup', lambda auth, sid: (order.append('lookup') or dict(entries[0]), True))
+    monkeypatch.setattr(libraryaction, 'push_write', lambda auth, payload: order.append('rewind') or True)
+    return win, store, order
+
+
+def test_remove_continue_drops_the_local_row_before_the_account_rewind(load_homewindow, monkeypatch):
+    ctx = load_homewindow()
+    win, store, order = _continue_dismissal_setup(ctx, monkeypatch)
+    store.remove_progress_title = lambda stype, sid: order.append('local')
+    ctx.home._remove_continue(win, win.getControl(30040).items[0])
+    assert order == ['local', 'lookup', 'rewind']
+
+
+def test_remove_continue_sends_nothing_to_the_account_when_the_local_removal_fails(load_homewindow, monkeypatch):
+    ctx = load_homewindow()
+    win, store, order = _continue_dismissal_setup(ctx, monkeypatch)
+
+    def fail(*_):
+        raise OSError('disk full')
+
+    store.remove_progress_title = fail
+    ctx.home._remove_continue(win, win.getControl(30040).items[0])
+    assert order == []
+    assert win.getControl(30040).size() == 1
+
+
 def test_cache_generation_clears_later_pages_before_rebuild(load_homewindow, monkeypatch):
     ctx = load_homewindow()
     from lib.ui import catalogpages
@@ -694,6 +727,10 @@ def test_removed_account_continue_stays_hidden_for_all_variants_until_a_fresh_wi
     monkeypatch.setattr(dialogs, 'confirm', lambda *_: True)
     removed = []
     store.remove_progress_title = lambda stype, sid: removed.append((stype, sid))
+    from lib.ui import libraryaction
+    pushed = []
+    monkeypatch.setattr(libraryaction, '_lookup', lambda auth, sid: (dict(entries[0]), True))
+    monkeypatch.setattr(libraryaction, 'push_write', lambda auth, payload: pushed.append(payload) or True)
     # Cache the filtered Continue row before removing it from Home.
     hw._switch_tab(win, 'movies')
     assert win.getControl(30040).size() == 1
@@ -702,7 +739,9 @@ def test_removed_account_continue_stays_hidden_for_all_variants_until_a_fresh_wi
     assert removed == [('movie', 'tt9')]
     assert win._continue_suppressed == {'tt9'}
     assert win.getControl(30040).size() == 0
-    assert entries[0]['state']['timeOffset'] == 20000  # No account mutation.
+    # The account record is rewound (RewindLibraryItem), not the read copy.
+    assert [p['state']['timeOffset'] for p in pushed] == [0]
+    assert entries[0]['state']['timeOffset'] == 20000
     hw._refresh_saved_rows(win, store)
     assert win.getControl(30040).size() == 0
     hw._switch_tab(win, 'movies')

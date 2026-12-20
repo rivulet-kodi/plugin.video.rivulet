@@ -85,3 +85,14 @@ def test_new_videos_are_released_after_the_last_watch_and_not_in_the_future():
     assert lastvideos.new_videos(_series('tt1', state={}), pairs, now) == []
     assert lastvideos.new_videos(_series('tt1', removed=True), pairs, now) == []
     assert lastvideos.new_videos(_series('tt1'), None, now) == []
+
+
+def test_live_items_are_never_pulled_for_new_episodes():
+    """LibraryItem::should_pull_notifications is false for a live item."""
+    entries = [
+        _series('tt1'),
+        _series('tv1', type='tv'),
+        _series('tv2', behaviorHints={'isLive': True}),
+    ]
+    assert lastvideos.pull_ids(entries) == [('tt1', 'series')]
+    assert lastvideos.should_pull(_series('tv1', type='tv')) is False

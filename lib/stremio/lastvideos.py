@@ -18,6 +18,7 @@ a library record.
 Kodi-independent (see ``AGENTS.md``), like the rest of ``lib.stremio``.
 """
 
+from lib import livetv
 from lib.stremio.addons import AddonError, _catalog_extra_names, addon_supports, iter_manifests
 
 #: The catalog extra a notifications catalog declares.
@@ -32,9 +33,10 @@ def should_pull(entry):
     """Whether a libraryItem record gets new-episode checks:
     stremio-core ``LibraryItem::should_pull_notifications``. A series
     (or other non-movie, non-``other`` type) in the library, not a
-    ``temp`` watch record, with notifications on and no
-    ``behaviorHints.defaultVideoId`` (a single-video title)."""
-    if not isinstance(entry, dict):
+    ``temp`` watch record, with notifications on, not live (a channel has
+    no episodes) and no ``behaviorHints.defaultVideoId`` (a single-video
+    title)."""
+    if not isinstance(entry, dict) or livetv.is_live(entry):
         return False
     if entry.get('removed') or entry.get('temp'):
         return False

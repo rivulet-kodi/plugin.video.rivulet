@@ -34,7 +34,8 @@ _video_ids = st.one_of(st.none(), st.text(max_size=12))
 
 
 def _rest(record):
-    return {k: v for k, v in record.items() if k not in ('_mtime', 'state')}
+    # `removed`/`temp` are the merge's own (player.rs:775-779), not carried over.
+    return {k: v for k, v in record.items() if k not in ('_mtime', 'state', 'removed', 'temp')}
 
 
 def _same(left, right):
@@ -163,7 +164,7 @@ def test_merge_playback_never_raises_on_hostile_records(item, position, duration
     assert merged is not item
     assert isinstance(merged['state'], dict)
     assert merged['_mtime'] == merged['state']['lastWatched'] == '2026-01-02T03:04:05Z'
-    # Only `_mtime` and `state` differ from the record that came in.
+    # Only `_mtime`, `state` and `removed`/`temp` differ from the record that came in.
     assert _same(_rest(merged), _rest(item))
 
 

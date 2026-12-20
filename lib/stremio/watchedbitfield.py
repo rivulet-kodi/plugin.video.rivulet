@@ -106,6 +106,10 @@ class WatchedBitfield:
         self.bitfield = bitfield
         self.video_ids = list(video_ids)
         self.anchor_not_found = False
+        #: Set when resizing onto `video_ids` had to discard a set bit (the
+        #: list starts later than the bitmap does), so the decoded field no
+        #: longer holds every mark the serialized one did.
+        self.dropped_marks = False
 
     @classmethod
     def construct_from_array(cls, flags, video_ids):
@@ -156,6 +160,10 @@ class WatchedBitfield:
                 previous_index = index + offset
                 if 0 <= previous_index < previous.length:
                     resized.bitfield.set(index, previous.get(previous_index))
+            for previous_index in range(min(previous.length, offset)):
+                if previous.get(previous_index):
+                    resized.dropped_marks = True
+                    break
             return resized
         try:
             payload = base64.b64decode(serialized_buf, validate=False)
@@ -198,7 +206,8 @@ def video_sort_key(video):
 
     Season 0 is a real season: it sorts after a video that has no season
     at all, and before season 1. Release date is the same string
-    tiebreak Stremio uses (ISO 8601 sorts as text).
+    tiebreak Stremio uses (ISO 8601 sorts as text); coerced to text because
+    an addon-controlled number next to a string would raise in `sorted()`.
     """
     if not isinstance(video, dict):
         return (_MISSING_SERIES, _MISSING_SERIES, '')
@@ -210,7 +219,7 @@ def video_sort_key(video):
     else:
         season_key = season if isinstance(season, int) and not isinstance(season, bool) else _MISSING_SERIES
         episode_key = episode if isinstance(episode, int) and not isinstance(episode, bool) else _MISSING_SERIES
-    return (season_key, episode_key, video.get('released') or '')
+    return (season_key, episode_key, str(video.get('released') or ''))
 
 
 def sorted_video_ids(videos):
@@ -267,4 +276,44 @@ def set_all_watched(serialized, video_ids, watched=True):
             return None
     for video_id in video_ids:
         field.set_video(video_id, watched)
+    return field.serialize()
+
+
+def set_video_watched(serialized, video_ids, video_id, watched=True):
+    """Return the new ``state.watched`` string with the single bit of
+    ``video_id`` set to ``watched`` -- stremio-core ``player.rs:743``
+    (``watched_bit_field.set_video(video_id, true)`` at the 70% flag),
+    at 5cddc90a -- or ``None`` to mean "do not replace the caller's
+    string".
+
+    ``None`` covers every case :func:`set_all_watched` does (unparseable
+    payload, unknown anchor, empty ``video_ids``) and a ``video_id`` that
+    is not in ``video_ids``: nothing is addressed, so there is nothing to
+    write. A missing bitmap starts a fresh field.
+
+    It also covers a list that cannot hold the existing marks. The list
+    comes from a metadata addon, and a usable partial one (it has the
+    played episode and the stored anchor but not the earlier episodes)
+    makes the decode shift the bitmap down and cut off every mark before
+    the list's first entry; replacing the account's string with that
+    result would clear those episodes for every reader that has the full
+    list, or hand their marks to other episodes. This writer runs
+    unattended during playback and keeps no recovery copy, so it only
+    writes when no set bit was discarded (``dropped_marks``) and
+    otherwise leaves the stored bitmap as it is. The explicit
+    :func:`set_all_watched` is the user's own mark and is not held to it.
+    """
+    video_ids = list(video_ids or [])
+    if not video_ids or video_id not in video_ids:
+        return None
+    if not serialized:
+        field = WatchedBitfield.construct_from_array([False] * len(video_ids), video_ids)
+    else:
+        try:
+            field = _load(serialized, video_ids)
+        except BitFieldError:
+            return None
+        if field.anchor_not_found or field.dropped_marks:
+            return None
+    field.set_video(video_id, watched)
     return field.serialize()

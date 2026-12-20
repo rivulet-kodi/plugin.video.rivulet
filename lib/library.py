@@ -6,27 +6,34 @@ Rivulet's half of what stremio-core calls the "library" ctx layer (no
 ``xbmc*`` imports anywhere in this module, so it is safe to unit test
 with a plain ``python3`` interpreter).
 
-Wire shape verified against ``~/M0Rf30/stremio-core`` (read-only checkout,
-HEAD 7f69095a):
+Wire shape verified against stremio-core 0.71.2 (``5cddc90a``; the previous
+parity baseline was ``stremio-core-web-v0.66.0``):
 
-* ``src/types/library/library_item.rs:17-42`` (``LibraryItem`` field names
+* ``src/types/library/library_item.rs:20-43`` (``LibraryItem`` field names
   and casing -- ``_id``/``_ctime``/``_mtime`` keep their underscore
-  prefix, every other field is ``camelCase``) and ``:215-261``
+  prefix, every other field is ``camelCase``) and ``:282-322``
   (``LibraryItemState`` -- ``timeWatched``/``timeOffset``/
   ``overallTimeWatched``/``duration`` are all MILLISECONDS; ``video_id``
   is the one field that keeps its snake_case wire name -- an explicit
   ``#[serde(rename = "video_id")]`` on an otherwise
-  ``rename_all = "camelCase"`` struct).
-* ``src/types/library/library_item.rs:176-195`` (``From<(&MetaItemPreview,
+  ``rename_all = "camelCase"`` struct). Line numbers in this module
+  are 5cddc90a's; ``LibraryItem`` moved a little between 0.66 and 0.71.
+* ``src/types/library/library_item.rs:234-256`` (``From<(&MetaItemPreview,
   PhantomData<E>)>`` -- the exact constructor stremio-core's own ctx
   layer uses the first time a title is watched without ever having been
   explicitly "Added to Library": ``removed``/``temp`` both start
   ``true``. See :func:`build_library_item`.
-* ``src/types/library/library_item.rs:244-250`` (``state.video_id``'s doc
-  comment) and ``src/models/player.rs:523-577``
-  (``ActionPlayer::TimeChanged``'s handler -- the merge logic
-  :func:`merge_playback` below mirrors step for step).
-* ``src/unit_tests/ctx/add_to_library.rs:35-37`` pins the exact
+* ``src/types/library/library_item.rs:305-314`` (``state.video_id``'s doc
+  comment) and ``src/models/player.rs:676-790``
+  (``ActionPlayer::TimeChanged``'s handler) with ``:1448-1491``
+  (``item_state_update``) and ``library_item.rs:144-153``
+  (``advance_to_video``): the logic :func:`merge_playback` below follows.
+  It is NOT a line-for-line port: Rivulet pushes a sample every
+  ``LIBRARY_PUSH_INTERVAL_SECONDS`` instead of receiving a ``TimeChanged``
+  per tick, so the steps that need a timeline (seek detection, the
+  credits advance) are re-expressed on sampled data; each deviation is
+  named in that function's docstring.
+* ``src/unit_tests/ctx/add_to_library.rs:33`` pins the exact
   ``datastorePut`` wire body (key names, order, and ``null``/``0``/
   ``false`` defaults) that ``lib.stremio.api.StremioAPI.datastore_put``
   posts -- every dict this module builds uses that exact key order so a
@@ -35,12 +42,14 @@ HEAD 7f69095a):
 CRITICAL -- read this before touching ``state.watched`` anywhere:
 ``state.watched`` is a ``stremio-watched-bitfield``-encoded packed
 per-episode bitfield, codec in :mod:`lib.stremio.watchedbitfield`.
-:func:`merge_playback` NEVER computes or touches it -- it is carried over
-byte-for-byte, or left ``None`` for a brand-new item. Only
-:func:`mark_watched_payload` rewrites it, and only when the caller passes
-the series' ``video_ids`` AND the codec can trust the existing string
-(parseable, anchor still in the list); otherwise the original value is
-kept untouched. Never synthesise or guess this field: a wrong value
+It is rewritten in exactly two places: :func:`mark_watched_payload`
+(every episode, when the caller passes the series' ``video_ids``) and
+:func:`merge_playback` at the 70% watched flag (the one episode played,
+as ``player.rs:743`` does with ``watched_bit_field.set_video``). Both
+only when the caller passes the series ``video_ids`` AND the codec can
+trust the existing string (parseable, anchor still in the list);
+otherwise the original value is kept untouched, and a brand-new item
+stays ``None``. Never synthesise or guess this field: a wrong value
 silently corrupts the user's REAL Stremio library the next time any
 official Stremio client reads it back.
 """
@@ -51,7 +60,7 @@ from lib.stremio import watchedbitfield
 
 #: Default `posterShape` for a freshly-built item. stremio-core's own
 #: `PosterShape` enum defaults to `Poster` for anything else
-#: (`#[default]` variant, src/types/resource/meta_item.rs:307-315).
+#: (`#[default]` variant, src/types/resource/meta_item.rs:350-356).
 DEFAULT_POSTER_SHAPE = 'poster'
 
 #: Fraction of a video's `duration` that `state.timeWatched` must exceed
@@ -70,8 +79,28 @@ DEFAULT_POSTER_SHAPE = 'poster'
 #: counts as seen.
 WATCHED_THRESHOLD_RATIO = 0.7
 
+#: stremio-core's `CREDITS_THRESHOLD_COEF` (src/constants.rs:76, 5cddc90a):
+#: when a playback that progressed ends with its position past this
+#: fraction of the duration, `item_state_update` (player.rs:1448-1491)
+#: zeroes `timeOffset` and, for a series with a next video, advances the
+#: record to it (`advance_to_video`). See `merge_playback`.
+CREDITS_THRESHOLD_RATIO = 0.9
+
+#: `LibraryItem::advance_to_video` (library_item.rs:144-153) parks the
+#: pointer on the next video with `timeOffset = 1` (a millisecond), not 0:
+#: Continue Watching needs an offset above zero to list the item
+#: (`is_in_continue_watching`, library_item.rs:58). It is a marker, not a
+#: resume position.
+ADVANCED_OFFSET_MS = 1
+
+#: Slack on the wall-clock cap of `merge_playback`'s watched-time delta.
+#: The position and the clock are read a moment apart and `getTime()` has
+#: a coarse tick, so honest playback can run a hair ahead of the clock; a
+#: jump past the cap by more than this is a seek.
+SEEK_TOLERANCE_MS = 2000
+
 #: Every `LibraryItemState` time field is milliseconds on the wire
-#: (library_item.rs:228-243); a playback position sampled off Kodi's own
+#: (library_item.rs:289-300); a playback position sampled off Kodi's own
 #: `xbmc.Player.getTime()`/`getTotalTime()` is seconds (float). Callers
 #: doing that conversion (see `lib.service_runner`) multiply by this
 #: rather than a bare magic `1000`.
@@ -84,7 +113,7 @@ def iso8601_utc(dt=None):
     with a literal 'Z' suffix, matching chrono's `DateTime<Utc>`
     Serialize impl for a timestamp with no fractional seconds (see the
     pinned `"2020-01-01T00:00:00Z"` values in
-    src/unit_tests/ctx/add_to_library.rs:37,65-68). A naive `dt` (no
+    src/unit_tests/ctx/add_to_library.rs:33). A naive `dt` (no
     tzinfo) is treated as already being UTC.
     """
     dt = dt or datetime.datetime.now(datetime.timezone.utc)
@@ -129,7 +158,7 @@ def _behavior_hints(meta):
         'hasScheduledVideos': bool(hints.get('hasScheduledVideos', False)),
     }
     if livetv.is_live(meta):
-        # `MetaItemBehaviorHints.is_live` (0.66, `skip_serializing_if` false):
+        # `MetaItemBehaviorHints.is_live` (0.71.2, `skip_serializing_if` false):
         # written only for a live item, and RESOLVED -- the library item's
         # constructor stores `behavior_hints.is_live(&type)`, so a legacy
         # `type: "tv"` meta with no hint is recorded as live too. Without it
@@ -144,11 +173,11 @@ def build_library_item(meta, now=None):
     every key but `id` optional).
 
     Mirrors stremio-core's `From<(&MetaItemPreview, PhantomData<E>)>`
-    (library_item.rs:176-195) field for field: `removed`/`temp` both
+    (library_item.rs:234-256) field for field: `removed`/`temp` both
     start `true`. This is the SAME constructor stremio-core's own ctx
     layer uses the very first time a title is watched without ever
     having been explicitly "Added to Library" (see
-    models/ctx/update_library.rs:159-163's `MetaItemMarkAsWatched`
+    models/ctx/update_library.rs:205-220's `MetaItemMarkAsWatched`
     branch) -- it produces exactly the transient "recently watched, not
     in your library" record every official Stremio client also creates,
     never a permanent library entry (an explicit "Add to Library" action
@@ -179,7 +208,7 @@ def build_library_item(meta, now=None):
 
 
 def _resolve_video_id(item, video_id):
-    """The fallback chain library_item.rs:244-250 documents for
+    """The fallback chain library_item.rs:305-314 documents for
     `state.video_id`: the actually-played episode id when given, else
     `behaviorHints.defaultVideoId`, else the item's own `_id` (a movie,
     or any meta with no separate episodes, has no other video to name)."""
@@ -215,11 +244,48 @@ def _whole(value):
         return 0
 
 
-def merge_playback(item, position_ms, duration_ms, video_id=None, now=None):
+def _elapsed_since(previous_iso, now_iso):
+    """Milliseconds between two wire timestamps, or ``None`` when the
+    earlier one is not parseable. Never negative."""
+    before, after = _normalize_iso(previous_iso), _normalize_iso(now_iso)
+    if before is None or after is None:
+        return None
+    # `strptime` is avoided on purpose (see "Parse dates without strptime"):
+    # `_normalize_iso` returns the fixed ``...Z`` form `fromisoformat` takes.
+    delta = (datetime.datetime.fromisoformat(after[:-1] + '+00:00')
+             - datetime.datetime.fromisoformat(before[:-1] + '+00:00'))
+    return max(0, int(delta.total_seconds() * MS_PER_SECOND))
+
+
+def credits_reached(position_ms, duration_ms, *, final, progressed, failed):
+    """Whether a push finishes the playback it ends: stremio-core's
+    `item_state_update` condition (player.rs:1448-1491, 5cddc90a) --
+    the last push of a playback that progressed, did not fail and stopped
+    past :data:`CREDITS_THRESHOLD_RATIO` of a known duration.
+
+    Decided on the TERMINAL SAMPLE (`position_ms`/`duration_ms` of the
+    final push), never on the record's `timeOffset`: that field keeps the
+    furthest point ever reached (a backward seek never lowers it, see
+    :func:`merge_playback` step 4), so a viewer who had been through the
+    credits in an earlier session, started the episode again and stopped
+    near its beginning would otherwise be read as having just finished it.
+    The service also reads this after a successful push to settle the
+    device's own progress row (`_RivuletPlayer._push`), which is why it is
+    a function of the sample alone."""
+    return bool(
+        final and progressed and not failed and duration_ms > 0
+        and position_ms > duration_ms * CREDITS_THRESHOLD_RATIO
+    )
+
+
+def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
+                   video_ids=None, next_video_id=None, elapsed_ms=None, speed=1,
+                   final=False, progressed=False, failed=False):
     """Return a NEW LibraryItem dict (`item` is never mutated) merging
-    one playback sample into `item['state']` -- mirrors stremio-core's
-    `ActionPlayer::TimeChanged` handler (src/models/player.rs:523-577)
-    step for step:
+    one playback sample into `item['state']`. It follows stremio-core's
+    `ActionPlayer::TimeChanged` handler (src/models/player.rs:676-790,
+    5cddc90a) and `item_state_update` (:1448-1491), re-expressed for a
+    sampled timeline; the deviations are listed per step:
 
     1. `state.lastWatched` = now.
     2. Resolve the played video id (see `_resolve_video_id`). If it
@@ -230,7 +296,18 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None):
     3. Otherwise (same video as last sample): the delta since the
        item's last known `timeOffset` -- never negative, so a backward
        seek cannot *subtract* watched time -- is added to both
-       `timeWatched` and `overallTimeWatched`.
+       `timeWatched` and `overallTimeWatched`. DEVIATION: upstream adds
+       the whole delta because it receives a `Seek` action
+       (`ActionPlayer::Seek`, player.rs:~614) that moves `timeOffset`
+       without touching `timeWatched`. Rivulet only sees samples, so a
+       seek between two of them looks like a long stretch of playback.
+       The delta is therefore capped by the wall-clock time that passed
+       since the previous sample (`elapsed_ms`, times `speed`, plus
+       `SEEK_TOLERANCE_MS`); a jump beyond that is a seek: `timeOffset`
+       and `duration` still move (step 4), no time is added. Without
+       `elapsed_ms` the previous sample is the record's own
+       `lastWatched`. A resume point reached from an offset of 0 is a
+       seek too, not time watched.
     4. `timeOffset`/`duration` only advance when `position_ms` is
        actually AHEAD of the stored `timeOffset` -- guards against a
        backward seek corrupting the resume position (upstream's own
@@ -240,13 +317,33 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None):
     5. The first time (and only the first time -- gated by
        `flaggedWatched == 0`) `timeWatched` exceeds
        `duration_ms * WATCHED_THRESHOLD_RATIO`, `flaggedWatched` flips
-       to 1 and `timesWatched` increments by exactly one.
+       to 1 and `timesWatched` increments by exactly one, and the played
+       episode's bit is set in `state.watched` (player.rs:743) when
+       `video_ids` (the series' ids in `watchedbitfield.sorted_video_ids`
+       order) are given and the codec trusts the existing string AND the
+       list keeps every mark already in it: a partial list (a metadata
+       addon that omits earlier episodes) would shift or truncate the
+       bitmap, and the stored string is then left byte-for-byte
+       (`watchedbitfield.set_video_watched`).
+    6. `if temp and timesWatched == 0: removed = True`, then
+       `if removed: temp = True` (player.rs:775-779).
+    7. `final` (the last push of a playback: stop, end or a video
+       change): `item_state_update`. When the playback `progressed`, did
+       not `fail`, the duration is known and the FINAL SAMPLE is past
+       `CREDITS_THRESHOLD_RATIO` of it (:func:`credits_reached`; the
+       retained `timeOffset` of step 4 is not consulted), `timeOffset`
+       becomes 0 and, with
+       a `next_video_id` (the caller's `binge.next_video`, which is
+       upstream's `MetaItem::next_video`), `advance_to_video` runs:
+       `video_id` = that id, `timeWatched` folds into
+       `overallTimeWatched`, `timeWatched`/`flaggedWatched` reset,
+       `timeOffset` = `ADVANCED_OFFSET_MS`. DEVIATION: upstream runs it
+       when the player unloads or the video changes; the final push is
+       Rivulet's equivalent.
 
-    `state.watched` -- the per-episode `stremio-watched-bitfield` -- is
-    copied over completely UNTOUCHED, see
-    the module docstring's CRITICAL note. Every other top-level field
-    (`removed`/`temp`/`name`/`poster`/`behaviorHints`/...) is copied
-    unchanged; only `_mtime` and `state` differ in the result.
+    Every other top-level field (`name`/`poster`/`behaviorHints`/...) is
+    copied unchanged; only `_mtime`, `state` and, per step 6, `removed`/
+    `temp` can differ in the result.
 
     `position_ms`/`duration_ms` are clamped to `>= 0` (a negative sample
     -- e.g. a bogus `getTime()` reading -- must never corrupt stored
@@ -257,9 +354,10 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None):
     and `state` -- rather than `copy.deepcopy`-ing the whole item (which
     can run 8-12 KB, sampled on every playback-progress tick). Every
     field this function never writes (`poster`, `behaviorHints`, and
-    `state.watched` itself) is carried into the result BY REFERENCE,
-    shared with `item`'s own copy of it -- safe precisely because
-    nothing below ever mutates one of those shared objects in place.
+    `state.watched` unless step 5 replaces it) is carried into the result
+    BY REFERENCE, shared with `item`'s own copy of it -- safe precisely
+    because nothing below ever mutates one of those shared objects in
+    place.
     """
     now_iso = iso8601_utc(now)
     original_state = item.get('state')
@@ -272,6 +370,8 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None):
     duration_ms = max(0, int(duration_ms))
     resolved_video_id = _resolve_video_id(item, video_id)
     previous_offset = _whole(state.get('timeOffset'))
+    if elapsed_ms is None:
+        elapsed_ms = _elapsed_since(state.get('lastWatched'), now_iso)
 
     state['lastWatched'] = now_iso
 
@@ -298,6 +398,8 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None):
         previous_offset = 0
     else:
         delta = max(0, position_ms - previous_offset)
+        if elapsed_ms is not None and delta > elapsed_ms * speed + SEEK_TOLERANCE_MS:
+            delta = 0
         state['timeWatched'] = _whole(state.get('timeWatched')) + delta
         state['overallTimeWatched'] = _whole(state.get('overallTimeWatched')) + delta
 
@@ -308,11 +410,29 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None):
     if not state.get('flaggedWatched') and duration_ms > 0 and state['timeWatched'] > duration_ms * WATCHED_THRESHOLD_RATIO:
         state['flaggedWatched'] = 1
         state['timesWatched'] = _whole(state.get('timesWatched')) + 1
+        if video_ids:
+            updated = watchedbitfield.set_video_watched(state.get('watched'), video_ids, resolved_video_id, True)
+            if updated is not None:
+                state['watched'] = updated
 
-    item = dict(item)
-    item['state'] = state
-    item['_mtime'] = now_iso
-    return item
+    result = dict(item)
+    if result.get('temp') and _whole(state.get('timesWatched')) == 0:
+        result['removed'] = True
+    if result.get('removed'):
+        result['temp'] = True
+
+    if credits_reached(position_ms, duration_ms, final=final, progressed=progressed, failed=failed):
+        state['timeOffset'] = 0
+        if next_video_id:
+            state['video_id'] = next_video_id
+            state['overallTimeWatched'] = _whole(state.get('overallTimeWatched')) + _whole(state.get('timeWatched'))
+            state['timeWatched'] = 0
+            state['flaggedWatched'] = 0
+            state['timeOffset'] = ADVANCED_OFFSET_MS
+
+    result['state'] = state
+    result['_mtime'] = now_iso
+    return result
 
 
 def merge_live_playback(item, now=None):
@@ -362,6 +482,23 @@ def rewind_live(item, now=None):
     return result
 
 
+def rewind_item(item, now=None):
+    """Return a NEW LibraryItem dict dismissing a title from Continue
+    Watching: stremio-core's `RewindLibraryItem` on a non-live item
+    (src/models/ctx/update_library.rs:127-146, 5cddc90a) sets `timeOffset`
+    to 0 and nothing else (a live item also loses `lastWatched`, see
+    :func:`rewind_live`). `Continue Watching` lists a record only with
+    `timeOffset > 0` (`is_in_continue_watching`), so the title leaves the
+    row on every client. `_mtime` advances so the change syncs."""
+    original_state = item.get('state')
+    state = dict(original_state) if isinstance(original_state, dict) else _default_state(None)
+    state['timeOffset'] = 0
+    result = dict(item)
+    result['state'] = state
+    result['_mtime'] = iso8601_utc(now)
+    return result
+
+
 def recent_live_records(entries, limit=livetv.RECENT_LIMIT):
     """The live records of `entries` (a ``libraryItem`` datastore read) the
     Recent channels row lists: stremio-core's `LiveTvContinueWatching`
@@ -391,7 +528,7 @@ def recent_live_records(entries, limit=livetv.RECENT_LIMIT):
 def library_add_payload(meta, now=None):
     """Build the LibraryItem an EXPLICIT "Add to Library" action pushes --
     the branch `build_library_item()`'s own docstring named but left
-    "outside this module's scope" (library_item.rs:176-195's PhantomData
+    "outside this module's scope" (library_item.rs:234-256's PhantomData
     constructor only ever produces the IMPLICIT `removed=True`/
     `temp=True` "recently watched, never added" record). Reuses
     `build_library_item()` for every other field (identity/type/name/
@@ -479,6 +616,8 @@ def mark_watched_payload(item, watched, now=None, video_ids=None):
     flips automatically at the 70% threshold (see
     `WATCHED_THRESHOLD_RATIO`); this function just lets the user set the
     same two fields by hand instead of waiting for enough playback.
+    Marking watched also zeroes `timeOffset` and sets `lastWatched` to
+    now, as upstream's `mark_as_watched(true)` does.
 
     `timesWatched` increments by exactly one ONLY on the 0->1
     transition (`timesWatched` was 0 and `watched` is True), which is
@@ -512,6 +651,12 @@ def mark_watched_payload(item, watched, now=None, video_ids=None):
     # must still count up when marked again.
     was_watched = _whole(state.get('timesWatched')) > 0
     state['flaggedWatched'] = 1 if watched else 0
+    if watched:
+        # `LibraryItem::mark_as_watched(true)` (library_item.rs:107-118,
+        # 5cddc90a): an explicit mark leaves no unfinished playback to
+        # continue and counts as a watch just now.
+        state['timeOffset'] = 0
+        state['lastWatched'] = now_iso
     if watched and not was_watched:
         state['timesWatched'] = _whole(state.get('timesWatched')) + 1
     elif not watched:
@@ -621,7 +766,13 @@ def progress_from_library_item(item):
         if duration <= 0:
             duration = 1
         offset = duration
-    elif offset <= 0 or duration <= 0:
+    elif offset <= ADVANCED_OFFSET_MS or duration <= 0:
+        # `ADVANCED_OFFSET_MS` is `advance_to_video`'s "next episode, not
+        # started" marker, not a resume position: the pointer already names
+        # the NEXT video, so a 1 ms entry for it would outrank (and, being
+        # under `RESUME_MIN_PERCENT`, drop) this device's finished entry
+        # for the previous episode, which is what keeps the title in the
+        # Next up band. Home's account read lists the record itself.
         return None
     video_id = state.get('video_id')
     if not isinstance(video_id, str) or not video_id or video_id == item_id:

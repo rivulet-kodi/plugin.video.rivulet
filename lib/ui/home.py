@@ -1805,6 +1805,13 @@ def _remove_continue(window, item):
     if not dialogs.confirm(L(30517), L(30415), xbmc.getLocalizedString(107), xbmc.getLocalizedString(106)):
         return
     store = get_store()
+    # The local half goes first. It records the dismissal (so the library
+    # pull cannot bring the title back) and drops the resume row; the
+    # account rewind is the half that can fail on the network, and one that
+    # landed while the local row survived would leave a Resume card nothing
+    # on this device can remove. If the local removal fails nothing is sent
+    # to the account. If the rewind fails afterwards the title stays gone
+    # here (the lookup failure toasts) and the account keeps its offset.
     try:
         store.remove_progress_title(item.getProperty('stype'), item.getProperty('sid'))
     except Exception as exc:
@@ -1812,6 +1819,13 @@ def _remove_continue(window, item):
 
         log('home: progress removal failed: %s' % addon_error_detail(exc))
         return
+    auth = store.get_auth()
+    if _recent_account(auth):
+        # stremio-core's RewindLibraryItem: the account's `timeOffset` goes
+        # to 0 too, or the title stays on Continue everywhere else.
+        from lib.ui.libraryaction import dismiss_continue
+
+        dismiss_continue(auth, item.getProperty('sid'))
     # A library playback state can recreate local progress on refresh. Hide
     # the id for this Home instance only, across every Continue variant.
     suppressed = getattr(window, '_continue_suppressed', set())
@@ -3231,9 +3245,9 @@ def _meta_for_resume(stype, show_id, item_meta):
 
     Continue's poster does not carry the episode list. The stop push
     still records a position without it. A finish does not: with no
-    list, `finish_playback` leaves the watched bits alone and, with no
-    next episode id, zeroes the offset instead of pointing Continue at
-    the next episode. This is the same meta fetch the episode list
+    list, the final push (`library.merge_playback`) leaves the watched
+    bits alone and, with no next episode id, zeroes the offset instead of
+    pointing Continue at the next episode. This is the same meta fetch the episode list
     already ran. Back on the spinner cancels the resume. A miss plays
     anyway, because the position sync does not need the list.
     """

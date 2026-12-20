@@ -4,7 +4,7 @@
 """Tests for lib.library: pure-Python LibraryItem construction and
 playback-progress merging (no `xbmc*` imports, no network).
 
-Reference: ~/M0Rf30/stremio-core (read-only checkout) --
+Reference: stremio-core 0.71.2 (5cddc90a) --
 src/types/library/library_item.rs (LibraryItem/LibraryItemState field
 shapes and the PhantomData meta-preview constructor), src/models/player.rs
 (ActionPlayer::TimeChanged's merge semantics :func:`lib.library.
@@ -16,11 +16,20 @@ import datetime
 import pytest
 
 import lib.library as library
+from lib.stremio import watchedbitfield
 
 NOW = datetime.datetime(2020, 1, 1, 0, 0, 0, tzinfo=datetime.timezone.utc)
 LATER = datetime.datetime(2020, 1, 1, 0, 5, 0, tzinfo=datetime.timezone.utc)
 NOW_ISO = "2020-01-01T00:00:00Z"
 LATER_ISO = "2020-01-01T00:05:00Z"
+
+
+def _play(item, position, duration, **kwargs):
+    """`merge_playback` with an hour of wall clock since the previous
+    sample, for the tests that model continuous playback on one frozen
+    `now`; the wall-clock cap has its own tests below."""
+    kwargs.setdefault('elapsed_ms', 3_600_000)
+    return library.merge_playback(item, position, duration, **kwargs)
 
 
 def _meta(**overrides):
@@ -121,7 +130,7 @@ def test_build_library_item_defaults_name_and_type_when_absent():
 
 def test_merge_playback_sets_time_offset_and_duration_from_first_sample():
     item = library.build_library_item(_meta(), now=NOW)
-    merged = library.merge_playback(item, 5000, 90000, video_id="tt1", now=LATER)
+    merged = _play(item, 5000, 90000, video_id="tt1", now=LATER)
     assert merged["state"]["timeOffset"] == 5000
     assert merged["state"]["duration"] == 90000
 
@@ -129,13 +138,13 @@ def test_merge_playback_sets_time_offset_and_duration_from_first_sample():
 def test_merge_playback_never_mutates_the_input_item():
     item = library.build_library_item(_meta(), now=NOW)
     snapshot = dict(item)
-    library.merge_playback(item, 5000, 90000, video_id="tt1", now=LATER)
+    _play(item, 5000, 90000, video_id="tt1", now=LATER)
     assert item == snapshot
 
 
 def test_merge_playback_updates_mtime_and_last_watched():
     item = library.build_library_item(_meta(), now=NOW)
-    merged = library.merge_playback(item, 1000, 90000, video_id="tt1", now=LATER)
+    merged = _play(item, 1000, 90000, video_id="tt1", now=LATER)
     assert merged["_mtime"] == LATER_ISO
     assert merged["state"]["lastWatched"] == LATER_ISO
 
@@ -147,11 +156,11 @@ def test_merge_playback_accumulates_time_watched_across_calls_for_the_same_video
     to 0) -- real accumulation only shows up from the SECOND sample of
     the same video onward."""
     item = library.build_library_item(_meta(), now=NOW)
-    c1 = library.merge_playback(item, 1000, 90000, video_id="tt1", now=NOW)
+    c1 = _play(item, 1000, 90000, video_id="tt1", now=NOW)
     assert c1["state"]["timeWatched"] == 0
     assert c1["state"]["timeOffset"] == 1000
 
-    c2 = library.merge_playback(c1, 4000, 90000, video_id="tt1", now=LATER)
+    c2 = _play(c1, 4000, 90000, video_id="tt1", now=LATER)
     assert c2["state"]["timeWatched"] == 3000  # delta since c1's timeOffset (1000)
     assert c2["state"]["overallTimeWatched"] == 3000
     assert c2["state"]["timeOffset"] == 4000
@@ -160,10 +169,10 @@ def test_merge_playback_accumulates_time_watched_across_calls_for_the_same_video
 def test_merge_playback_backward_seek_does_not_advance_time_offset_or_duration():
     item = library.build_library_item(_meta(), now=NOW)
     item["state"]["video_id"] = "tt1"  # already-known video: no first-call reset noise
-    forward = library.merge_playback(item, 50000, 90000, video_id="tt1", now=NOW)
+    forward = _play(item, 50000, 90000, video_id="tt1", now=NOW)
     assert forward["state"]["timeOffset"] == 50000
 
-    backward = library.merge_playback(forward, 10000, 90000, video_id="tt1", now=LATER)
+    backward = _play(forward, 10000, 90000, video_id="tt1", now=LATER)
     assert backward["state"]["timeOffset"] == 50000  # unchanged, not moved back to 10000
     assert backward["state"]["duration"] == 90000
 
@@ -171,17 +180,17 @@ def test_merge_playback_backward_seek_does_not_advance_time_offset_or_duration()
 def test_merge_playback_backward_seek_does_not_subtract_watched_time():
     item = library.build_library_item(_meta(), now=NOW)
     item["state"]["video_id"] = "tt1"
-    forward = library.merge_playback(item, 50000, 90000, video_id="tt1", now=NOW)
+    forward = _play(item, 50000, 90000, video_id="tt1", now=NOW)
     time_watched_after_forward = forward["state"]["timeWatched"]
     assert time_watched_after_forward == 50000
 
-    backward = library.merge_playback(forward, 10000, 90000, video_id="tt1", now=LATER)
+    backward = _play(forward, 10000, 90000, video_id="tt1", now=LATER)
     assert backward["state"]["timeWatched"] == time_watched_after_forward  # delta clamped to 0
 
 
 def test_merge_playback_clamps_negative_position_and_duration_to_zero():
     item = library.build_library_item(_meta(), now=NOW)
-    merged = library.merge_playback(item, -500, -10, video_id="tt1", now=NOW)
+    merged = _play(item, -500, -10, video_id="tt1", now=NOW)
     assert merged["state"]["timeOffset"] == 0
     assert merged["state"]["duration"] == 0
 
@@ -191,7 +200,7 @@ def test_merge_playback_clamps_negative_position_and_duration_to_zero():
 
 def test_merge_playback_uses_explicit_video_id_when_given():
     item = library.build_library_item(_meta(type="series"), now=NOW)
-    merged = library.merge_playback(item, 1000, 90000, video_id="tt1:1:2", now=NOW)
+    merged = _play(item, 1000, 90000, video_id="tt1:1:2", now=NOW)
     assert merged["state"]["video_id"] == "tt1:1:2"
 
 
@@ -199,23 +208,23 @@ def test_merge_playback_falls_back_to_default_video_id_when_none_given():
     item = library.build_library_item(
         _meta(behaviorHints={"defaultVideoId": "tt1:default"}), now=NOW
     )
-    merged = library.merge_playback(item, 1000, 90000, video_id=None, now=NOW)
+    merged = _play(item, 1000, 90000, video_id=None, now=NOW)
     assert merged["state"]["video_id"] == "tt1:default"
 
 
 def test_merge_playback_falls_back_to_meta_id_when_no_video_id_or_default():
     item = library.build_library_item(_meta(), now=NOW)  # no behaviorHints.defaultVideoId
-    merged = library.merge_playback(item, 1000, 90000, video_id=None, now=NOW)
+    merged = _play(item, 1000, 90000, video_id=None, now=NOW)
     assert merged["state"]["video_id"] == "tt1"  # the item's own _id
 
 
 def test_merge_playback_video_id_change_resets_time_watched_and_folds_into_overall():
     item = library.build_library_item(_meta(type="series"), now=NOW)
     item["state"]["video_id"] = "tt1:1:1"  # already watching this episode
-    watched_ep1 = library.merge_playback(item, 60000, 90000, video_id="tt1:1:1", now=NOW)
+    watched_ep1 = _play(item, 60000, 90000, video_id="tt1:1:1", now=NOW)
     assert watched_ep1["state"]["timeWatched"] == 60000
 
-    switched = library.merge_playback(watched_ep1, 5000, 100000, video_id="tt1:1:2", now=LATER)
+    switched = _play(watched_ep1, 5000, 100000, video_id="tt1:1:2", now=LATER)
     assert switched["state"]["video_id"] == "tt1:1:2"
     assert switched["state"]["timeWatched"] == 0
     assert switched["state"]["flaggedWatched"] == 0
@@ -235,13 +244,13 @@ def test_merge_playback_video_id_change_resets_stale_time_offset_even_at_positio
     that."""
     item = library.build_library_item(_meta(type="series"), now=NOW)
     item["state"]["video_id"] = "tt1:1:1"
-    watched_ep1 = library.merge_playback(item, 91000, 100000, video_id="tt1:1:1", now=NOW)
+    watched_ep1 = _play(item, 91000, 100000, video_id="tt1:1:1", now=NOW)
     assert watched_ep1["state"]["flaggedWatched"] == 1
 
-    switched = library.merge_playback(watched_ep1, 0, 100000, video_id="tt1:1:2", now=LATER)
+    switched = _play(watched_ep1, 0, 100000, video_id="tt1:1:2", now=LATER)
     assert switched["state"]["timeOffset"] == 0  # not left at ep1's stale 91000
 
-    resumed = library.merge_playback(switched, 91000, 100000, video_id="tt1:1:2", now=LATER)
+    resumed = _play(switched, 91000, 100000, video_id="tt1:1:2", now=LATER)
     assert resumed["state"]["timeWatched"] == 91000  # accumulated from the reset baseline
 
 
@@ -251,7 +260,7 @@ def test_merge_playback_video_id_change_resets_stale_time_offset_even_at_positio
 def test_merge_playback_below_threshold_does_not_flag_watched():
     item = library.build_library_item(_meta(), now=NOW)
     item["state"]["video_id"] = "tt1"
-    merged = library.merge_playback(item, 69000, 100000, video_id="tt1", now=NOW)
+    merged = _play(item, 69000, 100000, video_id="tt1", now=NOW)
     assert merged["state"]["flaggedWatched"] == 0
     assert merged["state"]["timesWatched"] == 0
 
@@ -259,7 +268,7 @@ def test_merge_playback_below_threshold_does_not_flag_watched():
 def test_merge_playback_crossing_threshold_flags_watched_and_increments_times_watched():
     item = library.build_library_item(_meta(), now=NOW)
     item["state"]["video_id"] = "tt1"
-    merged = library.merge_playback(item, 71000, 100000, video_id="tt1", now=NOW)
+    merged = _play(item, 71000, 100000, video_id="tt1", now=NOW)
     assert merged["state"]["flaggedWatched"] == 1
     assert merged["state"]["timesWatched"] == 1
 
@@ -271,7 +280,7 @@ def test_merge_playback_exactly_at_threshold_boundary_not_yet_flagged():
     item["state"]["video_id"] = "tt1"
     duration_ms = 100000
     exact_threshold = int(duration_ms * library.WATCHED_THRESHOLD_RATIO)
-    merged = library.merge_playback(item, exact_threshold, duration_ms, video_id="tt1", now=NOW)
+    merged = _play(item, exact_threshold, duration_ms, video_id="tt1", now=NOW)
     assert merged["state"]["flaggedWatched"] == 0
     assert merged["state"]["timesWatched"] == 0
 
@@ -281,10 +290,10 @@ def test_merge_playback_threshold_flips_exactly_once_across_repeated_calls():
     keep incrementing timesWatched."""
     item = library.build_library_item(_meta(), now=NOW)
     item["state"]["video_id"] = "tt1"
-    merged = library.merge_playback(item, 91000, 100000, video_id="tt1", now=NOW)
+    merged = _play(item, 91000, 100000, video_id="tt1", now=NOW)
     assert merged["state"]["timesWatched"] == 1
 
-    merged = library.merge_playback(merged, 95000, 100000, video_id="tt1", now=LATER)
+    merged = _play(merged, 95000, 100000, video_id="tt1", now=LATER)
     assert merged["state"]["timesWatched"] == 1
     assert merged["state"]["flaggedWatched"] == 1
 
@@ -294,13 +303,13 @@ def test_merge_playback_next_episode_can_flag_watched_again():
     can flag "watched" once PER EPISODE -- not just once ever."""
     item = library.build_library_item(_meta(type="series"), now=NOW)
     item["state"]["video_id"] = "tt1:1:1"
-    ep1 = library.merge_playback(item, 91000, 100000, video_id="tt1:1:1", now=NOW)
+    ep1 = _play(item, 91000, 100000, video_id="tt1:1:1", now=NOW)
     assert ep1["state"]["timesWatched"] == 1
 
-    ep2_start = library.merge_playback(ep1, 0, 100000, video_id="tt1:1:2", now=LATER)
+    ep2_start = _play(ep1, 0, 100000, video_id="tt1:1:2", now=LATER)
     assert ep2_start["state"]["flaggedWatched"] == 0
 
-    ep2_watched = library.merge_playback(ep2_start, 91000, 100000, video_id="tt1:1:2", now=LATER)
+    ep2_watched = _play(ep2_start, 91000, 100000, video_id="tt1:1:2", now=LATER)
     assert ep2_watched["state"]["flaggedWatched"] == 1
     assert ep2_watched["state"]["timesWatched"] == 2
 
@@ -315,20 +324,20 @@ def test_merge_playback_carries_over_watched_bitfield_untouched():
     item = library.build_library_item(_meta(type="series"), now=NOW)
     item["state"]["watched"] = "eJwDAAAAAAE="  # opaque real bitfield, must never be touched
     item["state"]["video_id"] = "tt1:1:1"
-    merged = library.merge_playback(item, 91000, 100000, video_id="tt1:1:1", now=LATER)
+    merged = _play(item, 91000, 100000, video_id="tt1:1:1", now=LATER)
     assert merged["state"]["watched"] == "eJwDAAAAAAE="
 
 
 def test_merge_playback_leaves_watched_as_none_for_a_fresh_item():
     item = library.build_library_item(_meta(), now=NOW)
     assert item["state"]["watched"] is None
-    merged = library.merge_playback(item, 1000, 90000, video_id="tt1", now=NOW)
+    merged = _play(item, 1000, 90000, video_id="tt1", now=NOW)
     assert merged["state"]["watched"] is None
 
 
 def test_merge_playback_preserves_other_top_level_fields_unchanged():
     item = library.build_library_item(_meta(poster="https://example.com/p.jpg"), now=NOW)
-    merged = library.merge_playback(item, 1000, 90000, video_id="tt1", now=LATER)
+    merged = _play(item, 1000, 90000, video_id="tt1", now=LATER)
     assert merged["_id"] == item["_id"]
     assert merged["name"] == item["name"]
     assert merged["type"] == item["type"]
@@ -343,7 +352,7 @@ def test_merge_playback_tolerates_item_with_no_state_key_at_all():
     """A caller-supplied dict missing `state` entirely (e.g. a
     hand-built minimal fixture) must still merge cleanly, not raise."""
     item = {"_id": "tt1", "name": "n", "type": "movie", "behaviorHints": {}}
-    merged = library.merge_playback(item, 1000, 90000, video_id="tt1", now=NOW)
+    merged = _play(item, 1000, 90000, video_id="tt1", now=NOW)
     assert merged["state"]["timeOffset"] == 1000
     assert merged["state"]["duration"] == 90000
 
@@ -718,3 +727,217 @@ def test_a_slim_record_gives_the_same_verdict_as_the_full_one():
     assert "name" not in slim and "watched" not in slim["state"]
     assert library.slim_library_item({"type": "movie"}) is None
     assert library.slim_library_item("junk") is None
+
+
+# --- stremio-core 0.71 playback semantics (5cddc90a) ------------------------
+
+_EPS = ["tt1:1:1", "tt1:1:2", "tt1:1:3"]
+
+
+def _series_item(**state):
+    item = library.build_library_item(_meta(type="series"), now=NOW)
+    item["state"].update({"video_id": "tt1:1:1", **state})
+    return item
+
+
+def test_final_push_past_the_credits_advances_a_series_to_the_next_video():
+    item = _series_item(timeWatched=80000, overallTimeWatched=100000, flaggedWatched=1, timesWatched=1,
+                        timeOffset=70000, duration=100000)
+    merged = library.merge_playback(
+        item, 95000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000,
+        final=True, progressed=True, next_video_id="tt1:1:2",
+    )
+    state = merged["state"]
+    assert state["video_id"] == "tt1:1:2"
+    assert state["timeOffset"] == library.ADVANCED_OFFSET_MS == 1
+    assert state["timeWatched"] == 0 and state["flaggedWatched"] == 0
+    # 80000 + the 25000 played since the last sample, folded on top of 100000 + 25000.
+    assert state["overallTimeWatched"] == 125000 + 105000
+    assert state["timesWatched"] == 1
+    assert state["duration"] == 100000  # advance_to_video leaves it, as upstream does
+
+
+def test_final_push_past_the_credits_of_a_movie_or_last_episode_only_zeroes_the_offset():
+    item = _series_item(timeOffset=70000, duration=100000)
+    merged = library.merge_playback(
+        item, 95000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000, final=True, progressed=True,
+    )
+    assert merged["state"]["video_id"] == "tt1:1:1"
+    assert merged["state"]["timeOffset"] == 0
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"final": False, "progressed": True},                 # a periodic sample
+    {"final": True, "progressed": False},                 # playback never moved
+    {"final": True, "progressed": True, "failed": True},  # playback failed
+])
+def test_no_credits_advance_unless_a_final_push_of_progressed_playback_that_did_not_fail(kwargs):
+    item = _series_item(timeOffset=70000, duration=100000)
+    merged = library.merge_playback(
+        item, 95000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000,
+        next_video_id="tt1:1:2", **kwargs,
+    )
+    assert merged["state"]["video_id"] == "tt1:1:1"
+    assert merged["state"]["timeOffset"] == 95000
+
+
+def test_final_push_at_exactly_ninety_percent_is_not_past_the_credits():
+    item = _series_item(timeOffset=80000, duration=100000)
+    merged = library.merge_playback(
+        item, 90000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=10000,
+        final=True, progressed=True, next_video_id="tt1:1:2",
+    )
+    assert merged["state"]["timeOffset"] == 90000
+
+
+def test_the_credits_decision_reads_the_final_sample_not_the_retained_offset():
+    """The account reached 95% in an earlier session; this one jumped back and
+    stopped at 20%. The offset is retained (a backward seek never lowers it),
+    but the playback did not end in the credits."""
+    item = _series_item(timeOffset=95000, duration=100000, flaggedWatched=1, timesWatched=1)
+    merged = library.merge_playback(
+        item, 20000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000,
+        final=True, progressed=True, next_video_id="tt1:1:2",
+    )
+    assert merged["state"]["video_id"] == "tt1:1:1"
+    assert merged["state"]["timeOffset"] == 95000
+
+
+def test_a_forward_seek_between_samples_is_not_watched_time_but_moves_the_offset():
+    item = _series_item(timeOffset=10000, duration=100000, timeWatched=10000, overallTimeWatched=10000)
+    merged = library.merge_playback(item, 80000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000)
+    state = merged["state"]
+    assert state["timeOffset"] == 80000 and state["duration"] == 100000
+    assert state["timeWatched"] == 10000 and state["overallTimeWatched"] == 10000
+    assert state["flaggedWatched"] == 0  # 80% of the file reached by seeking is not a watch
+
+
+def test_playback_at_the_clock_rate_between_samples_is_fully_counted():
+    item = _series_item(timeOffset=10000, duration=100000)
+    merged = library.merge_playback(item, 100000 - 10000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=80000)
+    assert merged["state"]["timeWatched"] == 80000
+
+
+def test_playback_speed_widens_the_wall_clock_cap():
+    item = _series_item(timeOffset=10000, duration=100000)
+    merged = library.merge_playback(item, 70000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000, speed=2)
+    assert merged["state"]["timeWatched"] == 60000
+
+
+def test_the_resume_point_of_a_rewound_record_is_not_watched_time():
+    """An account record at offset 0 (dismissed, or marked watched) resumed
+    from a local position: the jump from 0 to the resume point is a seek."""
+    item = _series_item(timeOffset=0, duration=100000)
+    merged = library.merge_playback(item, 40000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=3000)
+    assert merged["state"]["timeOffset"] == 40000
+    assert merged["state"]["timeWatched"] == 0
+
+
+def test_without_an_elapsed_the_previous_sample_is_the_records_last_watched():
+    item = _series_item(timeOffset=10000, duration=100000)  # lastWatched == NOW
+    seek = library.merge_playback(item, 80000, 100000, video_id="tt1:1:1", now=LATER)  # 5 min later
+    assert seek["state"]["timeWatched"] == 70000  # 70 s of play fit in 300 s of clock
+    instant = library.merge_playback(item, 80000, 100000, video_id="tt1:1:1", now=NOW)
+    assert instant["state"]["timeWatched"] == 0
+
+
+def test_the_watched_flag_sets_the_played_episodes_bit_in_state_watched():
+    item = _series_item(timeOffset=60000, duration=100000, timeWatched=60000)
+    merged = library.merge_playback(
+        item, 75000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=15000, video_ids=_EPS,
+    )
+    state = merged["state"]
+    assert state["flaggedWatched"] == 1
+    assert watchedbitfield.watched_video_ids(state["watched"], _EPS) == {"tt1:1:1"}
+
+
+def test_the_watched_flag_keeps_the_other_episodes_bits():
+    marked = watchedbitfield.set_all_watched(None, _EPS[:2], True)
+    item = _series_item(timeOffset=60000, duration=100000, timeWatched=60000, watched=marked)
+    merged = library.merge_playback(
+        item, 75000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=15000, video_ids=_EPS,
+    )
+    assert watchedbitfield.watched_video_ids(merged["state"]["watched"], _EPS) == {"tt1:1:1", "tt1:1:2"}
+
+
+def test_the_watched_flag_leaves_the_bitmap_alone_when_the_list_would_cut_marks_off():
+    """A partial list (the played episode and the anchor, not the earlier
+    episodes) would shift the bitmap and drop the earlier marks."""
+    marked = watchedbitfield.set_all_watched(None, _EPS, True)
+    item = _series_item(timeOffset=60000, duration=100000, timeWatched=60000, watched=marked, video_id="tt1:1:2")
+    merged = library.merge_playback(
+        item, 75000, 100000, video_id="tt1:1:2", now=LATER, elapsed_ms=15000, video_ids=_EPS[1:],
+    )
+    assert merged["state"]["flaggedWatched"] == 1
+    assert merged["state"]["watched"] == marked
+
+
+def test_the_watched_flag_leaves_an_untrusted_bitfield_untouched():
+    item = _series_item(timeOffset=60000, duration=100000, timeWatched=60000, watched="gone:3:eJxjYAAAAAIAAQ==")
+    merged = library.merge_playback(
+        item, 75000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=15000, video_ids=_EPS,
+    )
+    assert merged["state"]["flaggedWatched"] == 1
+    assert merged["state"]["watched"] == "gone:3:eJxjYAAAAAIAAQ=="
+
+
+def test_the_watched_flag_without_known_video_ids_leaves_state_watched_alone():
+    item = _series_item(timeOffset=60000, duration=100000, timeWatched=60000)
+    merged = library.merge_playback(item, 75000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=15000)
+    assert merged["state"]["flaggedWatched"] == 1
+    assert merged["state"]["watched"] is None
+
+
+def test_a_temp_record_never_watched_is_removed_and_a_removed_record_is_temp():
+    """player.rs:775-779."""
+    temp_only = _series_item()
+    temp_only["removed"], temp_only["temp"] = False, True
+    merged = library.merge_playback(temp_only, 1000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=1000)
+    assert (merged["removed"], merged["temp"]) == (True, True)
+
+    removed_only = _series_item()
+    removed_only["removed"], removed_only["temp"] = True, False
+    merged = library.merge_playback(removed_only, 1000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=1000)
+    assert (merged["removed"], merged["temp"]) == (True, True)
+
+
+def test_a_library_record_stays_in_the_library_while_it_plays():
+    item = _series_item()
+    item["removed"], item["temp"] = False, False
+    merged = library.merge_playback(item, 1000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=1000)
+    assert (merged["removed"], merged["temp"]) == (False, False)
+
+
+def test_a_temp_record_that_was_watched_is_not_removed():
+    item = _series_item(timesWatched=1)
+    item["removed"], item["temp"] = False, True
+    merged = library.merge_playback(item, 1000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=1000)
+    assert (merged["removed"], merged["temp"]) == (False, True)
+
+
+def test_marking_watched_rewinds_the_offset_and_stamps_last_watched():
+    item = _series_item(timeOffset=42000, duration=100000)
+    watched = library.mark_watched_payload(item, True, now=LATER)
+    assert watched["state"]["timeOffset"] == 0
+    assert watched["state"]["lastWatched"] == LATER_ISO
+    assert watched["state"]["timesWatched"] == 1
+
+
+def test_marking_unwatched_keeps_the_offset_and_last_watched():
+    item = _series_item(timeOffset=42000, duration=100000, timesWatched=1)
+    unwatched = library.mark_watched_payload(item, False, now=LATER)
+    assert unwatched["state"]["timeOffset"] == 42000
+    assert unwatched["state"]["lastWatched"] == NOW_ISO
+
+
+def test_rewind_item_zeroes_only_the_offset():
+    item = _series_item(timeOffset=42000, duration=100000, timesWatched=2)
+    rewound = library.rewind_item(item, now=LATER)
+    assert rewound["state"] == {**item["state"], "timeOffset": 0}
+    assert rewound["_mtime"] == LATER_ISO
+
+
+def test_an_advanced_record_is_not_a_local_resume_entry():
+    item = _series_item(video_id="tt1:1:2", timeOffset=1, duration=100000)
+    item["name"] = "Show"
+    assert library.progress_from_library_item(item) is None

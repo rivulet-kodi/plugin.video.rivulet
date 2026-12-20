@@ -430,3 +430,66 @@ def test_the_mark_row_offers_watched_for_a_stale_flag_with_no_count(action, monk
     watchmarks.refresh(_Marked(), [stale])
     action.libraryaction.poster_menu(_META)
     assert shown == [('Dune', ['STR30294', 'STR30295', 'STR30499'])]
+
+
+def test_marking_a_movie_watched_zeroes_its_offset_on_the_wire(action, monkeypatch):
+    from lib import library
+
+    record = library.merge_playback(library.build_library_item(_META), 30000, 100000, video_id='tt1')
+    assert record['state']['timeOffset'] == 30000
+    api = _Api(record=record)
+    _wire(monkeypatch, api, pick=1)
+    assert action.libraryaction.poster_menu(_META) == 'watched'
+    state = api.puts[0][1]['state']
+    assert state['timeOffset'] == 0 and state['timesWatched'] == 1
+
+
+def test_dismissing_from_continue_rewinds_the_account_record(action, monkeypatch):
+    from lib import library
+
+    record = library.merge_playback(library.build_library_item(_META), 30000, 100000, video_id='tt1')
+    record['state']['timesWatched'] = 2
+    api = _Api(record=record)
+    _wire(monkeypatch, api)
+    assert action.libraryaction.dismiss_continue(_AUTH, 'tt1') is True
+    key, payload = api.puts[0]
+    assert key == 'key'
+    assert payload['state'] == {**record['state'], 'timeOffset': 0}
+    assert payload['_id'] == 'tt1' and payload['removed'] is True and payload['temp'] is True
+
+
+def test_dismissing_right_after_a_mark_keeps_the_pending_watched_state(action, monkeypatch):
+    """The lookup can predate the mark-as-watched this process just pushed;
+    the rewind must not send the older watched fields over it."""
+    from lib import library
+
+    stale = library.merge_playback(library.build_library_item(_META), 30000, 100000, video_id='tt1')
+    stale['state']['timesWatched'] = 0
+    pending = library.rewind_item(stale)
+    pending['state']['timesWatched'] = 1
+    pending['_mtime'] = '2999-01-01T00:00:00Z'
+    action.libraryaction.clear_library_writes()
+    action.libraryaction.note_library_write(pending)
+    api = _Api(record=stale)
+    _wire(monkeypatch, api)
+    assert action.libraryaction.dismiss_continue(_AUTH, 'tt1') is True
+    payload = api.puts[0][1]
+    assert payload['state']['timesWatched'] == 1 and payload['state']['timeOffset'] == 0
+    # The pending note is the rewind itself now, still carrying the mark.
+    assert action.libraryaction._library_writes['tt1']['state']['timesWatched'] == 1
+    action.libraryaction.clear_library_writes()
+
+
+def test_dismissing_from_continue_with_no_account_record_writes_nothing(action, monkeypatch):
+    api = _Api(record=None)
+    _wire(monkeypatch, api)
+    assert action.libraryaction.dismiss_continue(_AUTH, 'tt1') is True
+    assert api.puts == []
+
+
+def test_dismissing_from_continue_reports_a_failed_lookup_and_writes_nothing(action, monkeypatch):
+    api = _Api(get_error=_api_error())
+    _wire(monkeypatch, api)
+    assert action.libraryaction.dismiss_continue(_AUTH, 'tt1') is False
+    assert api.puts == []
+    assert action.env.notifications[-1][1] == 'STR30302'
