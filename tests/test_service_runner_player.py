@@ -66,6 +66,8 @@ class _FakeProgressStore:
         self._resume_offset_ms = resume_offset_ms
         self._set_progress_error = set_progress_error
         self.progress_calls = []       # [(type, id, video_id, position_ms, duration_ms, now), ...]
+        self.progress_rows = {}        # (type, id, video_id) -> the stored row, as `Store.get_progress` returns it
+        self.dismissals = {}           # (type, id) -> dismissed-at, as `Store.get_continue_dismissals` returns it
         self.now_playing_sets = []     # every set_now_playing() call, in order (incl. None to clear)
 
     def get_now_playing(self):
@@ -88,6 +90,15 @@ class _FakeProgressStore:
         if self._set_progress_error is not None:
             raise self._set_progress_error
         self.progress_calls.append((content_type, content_id, video_id, position_ms, duration_ms, now))
+        self.progress_rows[(content_type, content_id, video_id)] = {
+            'position_ms': position_ms, 'duration_ms': duration_ms, 'updated_at': now,
+        }
+
+    def get_progress(self, content_type, content_id, video_id=None):
+        return self.progress_rows.get((content_type, content_id, video_id))
+
+    def get_continue_dismissals(self):
+        return dict(self.dismissals)
 
 
 class _FakeProgressAPI:
@@ -1293,3 +1304,144 @@ def test_a_stop_in_the_credits_without_any_forward_progress_does_not_advance():
     final = api.datastore_put_calls[-1][2][0]['state']
     assert final['video_id'] == 'tt1:1:1'
     assert final['timeOffset'] == 95000
+
+
+# --- review of the 0.71 parity: elapsed time, dismissal order, finished row --
+
+
+class _StatefulAPI(_FakeProgressAPI):
+    """An account that keeps what was put: the next read returns it."""
+
+    def datastore_put(self, auth_key, changes, collection='libraryItem'):
+        super().datastore_put(auth_key, changes, collection)
+        self._datastore_get_result = [changes[0]]
+
+
+class _Clock:
+    """Swaps the service's `datetime` module for one whose `now()` is
+    scripted, starting at the real time (the context's `started_at` is real)."""
+
+    def __init__(self, monkeypatch):
+        import types
+        self.now = datetime.datetime.now(datetime.timezone.utc)
+        clock = self
+
+        class _Datetime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.now
+
+        monkeypatch.setattr(service_runner, 'datetime', types.SimpleNamespace(
+            datetime=_Datetime, timezone=datetime.timezone, timedelta=datetime.timedelta))
+
+    def advance(self, seconds):
+        self.now += datetime.timedelta(seconds=seconds)
+
+
+def test_watched_time_of_a_failed_push_is_carried_into_the_next_successful_one(monkeypatch):
+    """t0 reaches the account, t90 does not, t180 does: the t180 delta spans
+    180 s of position and must be measured against 180 s of wall clock (the
+    last point the account has), not the 90 s since the failed push."""
+    clock = _Clock(monkeypatch)
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'])
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _StatefulAPI(datastore_get_result=[_account_record(timeOffset=0, duration=1_000_000)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        env.player_is_playing = True
+        env.player_get_total_time = 1000.0
+        env.player_get_time = 100.0
+        player.sample_if_playing()  # t0
+        clock.advance(90)
+        env.player_get_time = 190.0
+        api._datastore_put_error = RuntimeError('network down')
+        player.sample_if_playing()  # t90: fails
+        api._datastore_put_error = None
+        clock.advance(90)
+        env.player_get_time = 280.0
+        player.sample_if_playing()  # t180
+    state = api.datastore_put_calls[-1][2][0]['state']
+    assert len(api.datastore_put_calls) == 3
+    assert state['timeOffset'] == 280000
+    assert state['timeWatched'] == 180000
+
+
+def test_a_push_queued_before_a_dismissal_is_dropped_after_it(monkeypatch):
+    context = _series_context(video_ids=['tt1:1:1'])
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=0)])
+    spawner = _ManualSpawner()
+    with _progress_player_env(store, api, sync_enabled=True, spawn_fn=spawner) as (env, player, logs):
+        player.onAVStarted()
+        _tick_while_playing(env, player, position=50.0)
+        # Home dismisses the title (and rewinds the account) before the worker runs.
+        store.dismissals[('series', 'tt1')] = '2999-01-01T00:00:00Z'
+        spawner.targets[0]()
+    assert api.datastore_get_calls == [] and api.datastore_put_calls == []
+
+
+def test_a_sample_taken_after_a_dismissal_is_still_pushed(monkeypatch):
+    context = _series_context(video_ids=['tt1:1:1'])
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    store.dismissals[('series', 'tt1')] = '2000-01-01T00:00:00Z'
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=0)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        _tick_while_playing(env, player, position=50.0)
+    assert len(api.datastore_put_calls) == 1
+
+
+def _stop_at(env, player, position, total=100.0):
+    _play_through(env, player, [2.0, position], total=total)
+    env.player_is_playing = False
+    player.onPlayBackStopped()
+
+
+def test_a_finishing_push_settles_the_local_row_so_home_does_not_resume_it():
+    """Stopped at 92%: past the credits, so the account moves to the next
+    episode, but this device's row (92%) would still be offered as Resume."""
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _StatefulAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        _stop_at(env, player, 92.0)
+    assert api.datastore_put_calls[-1][2][0]['state']['video_id'] == 'tt1:1:2'
+    row = store.progress_rows[('series', 'tt1', 'tt1:1:1')]
+    assert row['position_ms'] == row['duration_ms'] == 100000
+
+
+def test_a_failed_push_leaves_the_local_row_as_played():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _StatefulAPI(datastore_get_result=[_account_record(timeOffset=1000)],
+                       datastore_put_error=RuntimeError('network down'))
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        _stop_at(env, player, 92.0)
+    assert store.progress_rows[('series', 'tt1', 'tt1:1:1')]['position_ms'] == 92000
+
+
+def test_a_stop_before_the_credits_leaves_the_local_row_as_played():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _StatefulAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True) as (env, player, logs):
+        player.onAVStarted()
+        _stop_at(env, player, 60.0)
+    assert store.progress_rows[('series', 'tt1', 'tt1:1:1')]['position_ms'] == 60000
+
+
+def test_newer_local_playback_is_not_overwritten_by_the_finishing_push():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _StatefulAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    spawner = _ManualSpawner()
+    with _progress_player_env(store, api, sync_enabled=True, spawn_fn=spawner) as (env, player, logs):
+        player.onAVStarted()
+        _stop_at(env, player, 92.0)
+        # The episode was played again (here or through a pull) before the worker ran.
+        store.progress_rows[('series', 'tt1', 'tt1:1:1')] = {
+            'position_ms': 5000, 'duration_ms': 100000, 'updated_at': '2999-01-01T00:00:00Z'}
+        spawner.targets[0]()
+    assert store.progress_rows[('series', 'tt1', 'tt1:1:1')]['position_ms'] == 5000

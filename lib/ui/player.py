@@ -396,7 +396,14 @@ def _record_now_playing(stype, sid, video_id, item_meta, resume_offset_ms):
             # this one (the credits advance), both upstream-shaped
             # (`library.merge_playback`, `binge.next_video`).
             context['video_ids'] = sorted_video_ids(meta['videos'])
-            following = next_video(meta, video_id)
+            try:
+                following = next_video(meta, video_id)
+            except Exception as exc:  # noqa: BLE001 - addon-controlled metadata must not cost the context below
+                # Without it only the credits advance is lost; skipping the
+                # whole record would also drop the progress tracking and the
+                # queued resume seek of a playback that is already resolved.
+                following = None
+                log('player: next episode lookup failed for %s/%s: %r' % (stype, sid, exc), xbmc.LOGWARNING)
             if following is not None and following.get('id'):
                 context['next_video_id'] = following['id']
         store.set_now_playing(context)

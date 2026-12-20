@@ -790,6 +790,19 @@ def test_final_push_at_exactly_ninety_percent_is_not_past_the_credits():
     assert merged["state"]["timeOffset"] == 90000
 
 
+def test_the_credits_decision_reads_the_final_sample_not_the_retained_offset():
+    """The account reached 95% in an earlier session; this one jumped back and
+    stopped at 20%. The offset is retained (a backward seek never lowers it),
+    but the playback did not end in the credits."""
+    item = _series_item(timeOffset=95000, duration=100000, flaggedWatched=1, timesWatched=1)
+    merged = library.merge_playback(
+        item, 20000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000,
+        final=True, progressed=True, next_video_id="tt1:1:2",
+    )
+    assert merged["state"]["video_id"] == "tt1:1:1"
+    assert merged["state"]["timeOffset"] == 95000
+
+
 def test_a_forward_seek_between_samples_is_not_watched_time_but_moves_the_offset():
     item = _series_item(timeOffset=10000, duration=100000, timeWatched=10000, overallTimeWatched=10000)
     merged = library.merge_playback(item, 80000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=30000)
@@ -845,6 +858,18 @@ def test_the_watched_flag_keeps_the_other_episodes_bits():
         item, 75000, 100000, video_id="tt1:1:1", now=LATER, elapsed_ms=15000, video_ids=_EPS,
     )
     assert watchedbitfield.watched_video_ids(merged["state"]["watched"], _EPS) == {"tt1:1:1", "tt1:1:2"}
+
+
+def test_the_watched_flag_leaves_the_bitmap_alone_when_the_list_would_cut_marks_off():
+    """A partial list (the played episode and the anchor, not the earlier
+    episodes) would shift the bitmap and drop the earlier marks."""
+    marked = watchedbitfield.set_all_watched(None, _EPS, True)
+    item = _series_item(timeOffset=60000, duration=100000, timeWatched=60000, watched=marked, video_id="tt1:1:2")
+    merged = library.merge_playback(
+        item, 75000, 100000, video_id="tt1:1:2", now=LATER, elapsed_ms=15000, video_ids=_EPS[1:],
+    )
+    assert merged["state"]["flaggedWatched"] == 1
+    assert merged["state"]["watched"] == marked
 
 
 def test_the_watched_flag_leaves_an_untrusted_bitfield_untouched():

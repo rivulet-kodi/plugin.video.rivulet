@@ -813,13 +813,20 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             #: ~0.1s after `CVideoPlayer::CloseFile()`), so the final flush can
             #: never read the player itself - it replays this instead.
             self._last_sample = None
-            #: When the playback started or its last push was queued: the
-            #: wall clock `library.merge_playback` caps the watched-time
-            #: delta with (a seek between two samples is not time watched),
-            #: and whether any sample of this playback moved forward
+            #: A `_PersistedMark`: when the playback started or its last push
+            #: REACHED the account -- the wall clock `library.merge_playback`
+            #: caps the watched-time delta with (a seek between two samples
+            #: is not time watched). It moves only after `datastore_put`
+            #: succeeded (`_push`): a push that failed, or was never run,
+            #: leaves the account's offset as old as before, and the next
+            #: push's delta must be measured against that same point. Each
+            #: playback has its own object, which its queued jobs hold, so
+            #: a worker finishing after the next playback started cannot
+            #: move that one's mark.
+            self._push_mark = None
+            #: Whether any sample of this playback moved forward
             #: (`playback_progressed` in stremio-core's player), which the
             #: credits advance of the final push requires.
-            self._push_mark = None
             self._progressed = False
             #: Pushes waiting for the single worker, oldest first. Guarded
             #: by `_push_lock`, as is `_push_running` (a worker is alive
@@ -842,7 +849,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             self._accepted_key = _context_key(context)
             self._last_local_write_at = None
             self._last_sample = None
-            self._push_mark = now
+            self._push_mark = _PersistedMark(now)
             self._progressed = False
             if context.get("live"):
                 # A channel is recorded as watched as soon as it starts, not
@@ -1039,9 +1046,12 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             if should_push_now(self._last_local_write_at, now, final,
                                 interval=LOCAL_PROGRESS_WRITE_INTERVAL_SECONDS):
                 self._last_local_write_at = now
+                # Stamped with the sample's own time (`_push` settles the row
+                # against it), not a second clock read that can land in the
+                # next second.
                 store.set_progress(
                     context["type"], context["id"], context.get("video_id"),
-                    position_ms, duration_ms, library.iso8601_utc(),
+                    position_ms, duration_ms, library.iso8601_utc(now),
                 )
             if not should_push_now(self._last_pushed_at, now, final):
                 return
@@ -1081,25 +1091,20 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             keeps the order the API sees correct.
 
             The job carries what `library.merge_playback` needs beyond the
-            position: the wall-clock milliseconds since the playback
-            started or its previous push was queued (`_push_mark`), and,
-            for the final push only, whether the playback progressed and
-            failed (the credits advance of `item_state_update`)."""
+            position: when the sample was taken (`_push` measures the
+            wall-clock time since the last push that reached the account
+            from it, and orders the sample against a Continue dismissal),
+            the playback's `_push_mark`, and, for the final push only,
+            whether the playback progressed and failed (the credits advance
+            of `item_state_update`)."""
             now = datetime.datetime.now(datetime.timezone.utc)
-            elapsed_ms = None
-            if self._push_mark is not None:
-                elapsed_ms = max(0, int((now - self._push_mark).total_seconds() * library.MS_PER_SECOND))
-            job = (context, position_ms, duration_ms, elapsed_ms, final, self._progressed, failed)
+            job = (context, position_ms, duration_ms, now, self._push_mark, final, self._progressed, failed)
             with self._push_lock:
                 if self._push_running:
                     if final or not self._push_jobs:
                         self._push_jobs.append(job)
-                        # Only a push that will run moves the mark: a dropped
-                        # one leaves the account's state as old as before.
-                        self._push_mark = now
                     return
                 self._push_jobs.append(job)
-                self._push_mark = now
                 self._push_running = True
                 self._push_idle.clear()
             try:
@@ -1131,18 +1136,38 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             with the daemon thread."""
             return self._push_idle.wait(timeout)
 
-        def _push(self, context, position_ms, duration_ms, elapsed_ms=None, final=False,
+        def _push(self, context, position_ms, duration_ms, sampled_at, mark, final=False,
                   progressed=False, failed=False):
             """Best-effort `datastorePut`, run on the worker thread: only
             when logged in AND the 'sync_progress' setting is on. A failure
             here is logged and swallowed -- `_flush` above has already
             written the local progress cache regardless, so a Stremio API
-            hiccup never costs the user their local resume position."""
+            hiccup never costs the user their local resume position.
+
+            `sampled_at` is when the sample was taken. A title dismissed
+            from Continue after that moment is not pushed: the dismissal
+            (`Store.remove_progress_title`, with the account rewind) is the
+            later word, and a delayed delivery of an older sample would
+            read the rewound record, restore its offset and stamp it
+            watched again, on every client. The elapsed time handed to the
+            merge runs from `mark`, the last point that reached the
+            account, and `mark` moves only once the write succeeded.
+            A push that finishes the playback also settles this device's
+            own progress row (`_settle_finished_progress`)."""
             if not sync_enabled_fn():
                 return
             auth = store.get_auth()
             if not auth or not auth.get("authKey"):
                 return
+            live = bool(context.get("live"))
+            if not live:
+                dismissed_at = store.get_continue_dismissals().get((context["type"], context["id"]))
+                if dismissed_at is not None and library.iso8601_utc(sampled_at) <= dismissed_at:
+                    log_fn(xbmc_module.LOGDEBUG, "library push dropped: title dismissed from Continue since the sample")
+                    return
+            elapsed_ms = None
+            if mark is not None and mark.at is not None:
+                elapsed_ms = max(0, int((sampled_at - mark.at).total_seconds() * library.MS_PER_SECOND))
             try:
                 existing = api.datastore_get(auth["authKey"], ids=[context["id"]], all=False)
                 base = existing[0] if existing else library.build_library_item({
@@ -1162,10 +1187,52 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                         elapsed_ms=elapsed_ms, final=final, progressed=progressed, failed=failed,
                     )
                 api.datastore_put(auth["authKey"], [merged])
+                if mark is not None and (mark.at is None or sampled_at > mark.at):
+                    mark.at = sampled_at
             except Exception as exc:  # noqa: BLE001 - a Stremio API hiccup must never interrupt playback or crash the service
                 log_fn(xbmc_module.LOGWARNING, "library push failed: %r" % (exc,))
+                return
+            if not live and library.credits_reached(position_ms, duration_ms, final=final,
+                                                     progressed=progressed, failed=failed):
+                self._settle_finished_progress(context, duration_ms, sampled_at)
+
+        def _settle_finished_progress(self, context, duration_ms, sampled_at):
+            """After a final push that finished the episode (the account now
+            holds the next episode's 1 ms marker, or an offset of 0), mark
+            this device's own progress row for it finished too.
+
+            The row is what Home lists first for a title: left at, say, 92%
+            it still offers to resume the episode the account has just
+            moved past, and the account's next-episode record is
+            deduplicated behind it. At the full duration it reads as
+            finished (`library.progress_finished`, Resume's own
+            `RESUME_MAX_PERCENT`), which is Next up for a series. Only a row
+            this sample wrote or older: a row stamped later is a newer
+            playback of the episode (any device's pull included), and wins.
+            Best-effort like the rest of the push: the account write that
+            matters has already landed."""
+            stamp = library.iso8601_utc(sampled_at)
+            try:
+                entry = store.get_progress(context["type"], context["id"], context.get("video_id"))
+                if isinstance(entry, dict) and str(entry.get("updated_at") or "") > stamp:
+                    return
+                store.set_progress(context["type"], context["id"], context.get("video_id"),
+                                   duration_ms, duration_ms, stamp)
+            except Exception as exc:  # noqa: BLE001 - local bookkeeping must never fail a push that already landed
+                log_fn(xbmc_module.LOGWARNING, "local progress settle failed: %r" % (exc,))
 
     return _RivuletPlayer()
+
+
+class _PersistedMark:
+    """One playback's "last point the account has" clock (see
+    `_RivuletPlayer._push_mark`). A plain mutable cell: it is shared by the
+    sampling thread, which creates it, and the push worker, which moves it."""
+
+    __slots__ = ("at",)
+
+    def __init__(self, at):
+        self.at = at
 
 
 class ProgressPuller:

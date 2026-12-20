@@ -49,8 +49,10 @@ while a Kodi viewer who enabled binge-watching and is shown a countdown
 expects the next episode to start, so the best-ranked stream plays.
 """
 
+import datetime
+import re
+
 from lib import livetv
-from lib.library import iso8601_utc
 from lib.ui.playbackmeta import coerce_int
 
 
@@ -81,20 +83,54 @@ def next_video(meta, current_video_id, now=None):
     candidate_season = coerce_int(candidate.get('season'))
     if candidate_season == 0 and current_season != 0:
         return None
-    if not _released(candidate, iso8601_utc(now)):
+    if not _released(candidate, now):
         return None
     return candidate
 
 
-def _released(video, now_iso):
-    """Whether `video` has aired by `now_iso` (upstream: no date, or a date
-    not after now). Compared as the fixed-width ``YYYY-MM-DDTHH:MM:SS`` text
-    `lib.stremio.lastvideos` also reads; a value that is not a timestamp
-    counts as released rather than hiding the episode."""
-    released = video.get('released')
-    if not isinstance(released, str) or len(released) < 19:
+#: ``YYYY-MM-DDTHH:MM:SS``, optional fraction, optional ``Z`` or ``+HH:MM``
+#: / ``-HHMM`` offset. Hand-parsed because the 3.8 floor's `fromisoformat`
+#: takes neither ``Z`` nor a three-digit fraction with an offset, and
+#: `strptime` is avoided (see `lib.library`, "Parse dates without strptime").
+_RELEASED_RE = re.compile(
+    r'(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:(Z)|([+-])(\d{2}):?(\d{2}))?',
+)
+
+
+def _released_at(released):
+    """`released` as an aware UTC datetime, or None when it is not a
+    timestamp. A value without an offset is read as UTC, as it always was;
+    one with an offset is converted, so ``01:00+02:00`` is 23:00 UTC the day
+    before, not 01:00 UTC."""
+    if not isinstance(released, str):
+        return None
+    match = _RELEASED_RE.match(released.strip())
+    if match is None:
+        return None
+    year, month, day, hour, minute, second = (int(match.group(index)) for index in range(1, 7))
+    try:
+        moment = datetime.datetime(year, month, day, hour, minute, second, tzinfo=datetime.timezone.utc)
+        if match.group(8):
+            offset = datetime.timedelta(hours=int(match.group(9)), minutes=int(match.group(10)))
+            moment -= offset if match.group(8) == '+' else -offset
+    except (ValueError, OverflowError):
+        return None
+    return moment
+
+
+def _released(video, now=None):
+    """Whether `video` has aired by `now` (upstream: no date, or a date not
+    after now). Both sides are compared as UTC instants, the date's own
+    offset honoured (`AddonClient.meta` passes `released` through as the
+    addon wrote it); a value that is not a timestamp counts as released
+    rather than hiding the episode."""
+    moment = _released_at(video.get('released'))
+    if moment is None:
         return True
-    return released[:19] + 'Z' <= now_iso
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    return moment <= now
 
 
 def _sort_key(video):
@@ -104,14 +140,16 @@ def _sort_key(video):
     convention, which is also exactly what makes `next_video()`'s season-0
     guard above reachable: without it, a regular season finale's "next"
     slot in this ordering IS the first Special/malformed entry), with
-    release date (ISO 8601 strings sort correctly as plain text) as the
+    release date (ISO 8601 strings sort correctly as plain text; coerced to
+    text because the value is addon-controlled and a number next to a
+    string raises in `sorted()`) as the
     final tiebreaker for entries that tie on season/episode - mirroring
     `LibraryItemState::watched_bitfield()`'s three-key sort shape."""
     # Coerced: an addon sending "10" and "2" as strings would otherwise
     # sort lexicographically, and a mix of int and str raises in sorted().
     season = coerce_int(video.get('season'))
     episode = coerce_int(video.get('episode'))
-    return (season == 0, season, episode, video.get('released') or '')
+    return (season == 0, season, episode, str(video.get('released') or ''))
 
 
 def pick_binge_stream(pairs, binge_group):

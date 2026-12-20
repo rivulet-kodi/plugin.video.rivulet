@@ -10,6 +10,7 @@ The pinned string was produced by the official JavaScript library
 from lib.stremio.watchedbitfield import (
     WatchedBitfield,
     set_all_watched,
+    set_video_watched,
     sorted_video_ids,
     video_sort_key,
     watched_video_ids,
@@ -68,3 +69,24 @@ def test_sort_puts_missing_series_info_before_season_zero():
     ]
     assert sorted_video_ids(videos) == ['bare', 'special', 's1', 's1-later']
     assert video_sort_key({'id': 'bare'}) < video_sort_key({'id': 'special', 'season': 0, 'episode': 1})
+
+
+def test_set_video_watched_keeps_every_existing_mark_when_the_list_still_covers_them():
+    prepended = ['tt0'] + IDS
+    updated = set_video_watched(SERIAL, prepended, 'tt1:1:2', True)
+    assert watched_video_ids(updated, prepended) == {'tt1:1:1', 'tt1:1:2', 'tt1:1:3'}
+    # An unmarked leading entry may fall off the front: nothing marked is lost.
+    trimmed = set_video_watched(SERIAL, IDS[1:], 'tt1:1:2', True)
+    assert watched_video_ids(trimmed, IDS[1:]) == {'tt1:1:1', 'tt1:1:2', 'tt1:1:3'}
+
+
+def test_set_video_watched_refuses_a_partial_list_that_would_drop_a_mark():
+    """`tt1:1:1` is marked; a list starting after it shifts it away."""
+    assert set_video_watched(SERIAL, IDS[2:], 'tt1:1:2', True) is None
+    assert set_video_watched(SERIAL, ['tt1:1:3'], 'tt1:1:3', True) is None
+    field = WatchedBitfield.construct_and_resize(SERIAL, IDS[2:])
+    assert field.dropped_marks and not field.anchor_not_found
+
+
+def test_set_video_watched_with_no_stored_bitmap_starts_a_fresh_field():
+    assert watched_video_ids(set_video_watched(None, IDS, 'tt1:1:2', True), IDS) == {'tt1:1:2'}

@@ -257,6 +257,27 @@ def _elapsed_since(previous_iso, now_iso):
     return max(0, int(delta.total_seconds() * MS_PER_SECOND))
 
 
+def credits_reached(position_ms, duration_ms, *, final, progressed, failed):
+    """Whether a push finishes the playback it ends: stremio-core's
+    `item_state_update` condition (player.rs:1448-1491, 5cddc90a) --
+    the last push of a playback that progressed, did not fail and stopped
+    past :data:`CREDITS_THRESHOLD_RATIO` of a known duration.
+
+    Decided on the TERMINAL SAMPLE (`position_ms`/`duration_ms` of the
+    final push), never on the record's `timeOffset`: that field keeps the
+    furthest point ever reached (a backward seek never lowers it, see
+    :func:`merge_playback` step 4), so a viewer who had been through the
+    credits in an earlier session, started the episode again and stopped
+    near its beginning would otherwise be read as having just finished it.
+    The service also reads this after a successful push to settle the
+    device's own progress row (`_RivuletPlayer._push`), which is why it is
+    a function of the sample alone."""
+    return bool(
+        final and progressed and not failed and duration_ms > 0
+        and position_ms > duration_ms * CREDITS_THRESHOLD_RATIO
+    )
+
+
 def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
                    video_ids=None, next_video_id=None, elapsed_ms=None, speed=1,
                    final=False, progressed=False, failed=False):
@@ -299,13 +320,19 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
        to 1 and `timesWatched` increments by exactly one, and the played
        episode's bit is set in `state.watched` (player.rs:743) when
        `video_ids` (the series' ids in `watchedbitfield.sorted_video_ids`
-       order) are given and the codec trusts the existing string.
+       order) are given and the codec trusts the existing string AND the
+       list keeps every mark already in it: a partial list (a metadata
+       addon that omits earlier episodes) would shift or truncate the
+       bitmap, and the stored string is then left byte-for-byte
+       (`watchedbitfield.set_video_watched`).
     6. `if temp and timesWatched == 0: removed = True`, then
        `if removed: temp = True` (player.rs:775-779).
     7. `final` (the last push of a playback: stop, end or a video
        change): `item_state_update`. When the playback `progressed`, did
-       not `fail`, the duration is known and `timeOffset` is past
-       `CREDITS_THRESHOLD_RATIO` of it, `timeOffset` becomes 0 and, with
+       not `fail`, the duration is known and the FINAL SAMPLE is past
+       `CREDITS_THRESHOLD_RATIO` of it (:func:`credits_reached`; the
+       retained `timeOffset` of step 4 is not consulted), `timeOffset`
+       becomes 0 and, with
        a `next_video_id` (the caller's `binge.next_video`, which is
        upstream's `MetaItem::next_video`), `advance_to_video` runs:
        `video_id` = that id, `timeWatched` folds into
@@ -394,8 +421,7 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
     if result.get('removed'):
         result['temp'] = True
 
-    if (final and progressed and not failed and _whole(state.get('duration')) > 0
-            and _whole(state.get('timeOffset')) > _whole(state.get('duration')) * CREDITS_THRESHOLD_RATIO):
+    if credits_reached(position_ms, duration_ms, final=final, progressed=progressed, failed=failed):
         state['timeOffset'] = 0
         if next_video_id:
             state['video_id'] = next_video_id

@@ -1805,15 +1805,13 @@ def _remove_continue(window, item):
     if not dialogs.confirm(L(30517), L(30415), xbmc.getLocalizedString(107), xbmc.getLocalizedString(106)):
         return
     store = get_store()
-    auth = store.get_auth()
-    if _recent_account(auth):
-        # stremio-core's RewindLibraryItem: the account's `timeOffset` goes
-        # to 0 too, or the title stays on Continue everywhere else and in
-        # the next library pull.
-        from lib.ui.libraryaction import dismiss_continue
-
-        if not dismiss_continue(auth, item.getProperty('sid')):
-            return
+    # The local half goes first. It records the dismissal (so the library
+    # pull cannot bring the title back) and drops the resume row; the
+    # account rewind is the half that can fail on the network, and one that
+    # landed while the local row survived would leave a Resume card nothing
+    # on this device can remove. If the local removal fails nothing is sent
+    # to the account. If the rewind fails afterwards the title stays gone
+    # here (the lookup failure toasts) and the account keeps its offset.
     try:
         store.remove_progress_title(item.getProperty('stype'), item.getProperty('sid'))
     except Exception as exc:
@@ -1821,6 +1819,13 @@ def _remove_continue(window, item):
 
         log('home: progress removal failed: %s' % addon_error_detail(exc))
         return
+    auth = store.get_auth()
+    if _recent_account(auth):
+        # stremio-core's RewindLibraryItem: the account's `timeOffset` goes
+        # to 0 too, or the title stays on Continue everywhere else.
+        from lib.ui.libraryaction import dismiss_continue
+
+        dismiss_continue(auth, item.getProperty('sid'))
     # A library playback state can recreate local progress on refresh. Hide
     # the id for this Home instance only, across every Continue variant.
     suppressed = getattr(window, '_continue_suppressed', set())

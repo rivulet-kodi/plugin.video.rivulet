@@ -102,6 +102,41 @@ def test_now_playing_context_carries_the_series_ids_and_the_next_video(kodi_stub
     assert 'next_video_id' not in store.now_playing  # the next one has not aired
 
 
+def test_a_failing_next_episode_lookup_still_records_the_context_and_resume_offset(kodi_stubs, monkeypatch):
+    store = _FakeProgressStore()
+    _install_progress_store(monkeypatch, kodi_stubs.player, store)
+    _ServerScript(resolve_url='https://example.com/a.mp4').install(monkeypatch, kodi_stubs.player)
+
+    def broken(*_args, **_kwargs):
+        raise TypeError('malformed addon metadata')
+
+    monkeypatch.setattr(kodi_stubs.player, 'next_video', broken)
+    videos = [{'id': 'tt1:1:1', 'season': 1, 'episode': 1}, {'id': 'tt1:1:2', 'season': 1, 'episode': 2}]
+    kodi_stubs.player.play_direct(
+        {'url': 'https://example.com/a.mp4'}, 'series', 'tt1',
+        item_meta={'meta': {'id': 'tt1', 'videos': videos}}, video_id='tt1:1:1',
+    )
+    assert store.now_playing['video_ids'] == ['tt1:1:1', 'tt1:1:2']
+    assert 'next_video_id' not in store.now_playing
+    assert store.resume_offset_ms is None
+
+
+def test_a_non_string_release_date_does_not_hide_the_next_episode(kodi_stubs, monkeypatch):
+    store = _FakeProgressStore()
+    _install_progress_store(monkeypatch, kodi_stubs.player, store)
+    _ServerScript(resolve_url='https://example.com/a.mp4').install(monkeypatch, kodi_stubs.player)
+    videos = [
+        {'id': 'tt1:1:1', 'season': 1, 'episode': 1},
+        {'id': 'tt1:1:2', 'season': 1, 'episode': 2, 'released': 123},
+        {'id': 'tt1:1:2b', 'season': 1, 'episode': 2},
+    ]
+    kodi_stubs.player.play_direct(
+        {'url': 'https://example.com/a.mp4'}, 'series', 'tt1',
+        item_meta={'meta': {'id': 'tt1', 'videos': videos}}, video_id='tt1:1:1',
+    )
+    assert store.now_playing['next_video_id'] in ('tt1:1:2', 'tt1:1:2b')
+
+
 def test_now_playing_falls_back_to_meta_name_and_poster_with_no_label_or_art(kodi_stubs, monkeypatch):
     store = _FakeProgressStore()
     _install_progress_store(monkeypatch, kodi_stubs.player, store)

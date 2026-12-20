@@ -214,3 +214,36 @@ def test_next_video_of_a_live_item_is_none():
     videos = [_video('a', 1, 1), _video('b', 1, 2)]
     assert next_video({'type': 'tv', 'videos': videos}, 'a') is None
     assert next_video({'type': 'series', 'behaviorHints': {'isLive': True}, 'videos': videos}, 'a') is None
+
+
+def test_next_video_compares_a_release_offset_in_utc():
+    import datetime
+    now = datetime.datetime(2026, 5, 1, tzinfo=datetime.timezone.utc)
+
+    def following(released):
+        return next_video({'videos': [_video('a', 1, 1), _video('b', 1, 2, released=released)]}, 'a', now=now)
+
+    # 01:00+02:00 is 23:00Z the evening before: already aired.
+    assert following('2026-05-01T01:00:00+02:00')['id'] == 'b'
+    assert following('2026-05-01T01:00:00.000+0200')['id'] == 'b'
+    # 20:00-05:00 is 01:00Z the next morning: not yet.
+    assert following('2026-04-30T20:00:00-05:00') is None
+    assert following('2026-04-30T20:00:00.000-05:00') is None
+    assert following('2026-05-01T00:00:00Z')['id'] == 'b'
+    assert following('2026-05-01T00:00:01Z') is None
+
+
+def test_next_video_treats_an_unparseable_release_date_as_aired():
+    meta = {'videos': [_video('a', 1, 1), _video('b', 1, 2, released='2026-13-45T99:99:99Z')]}
+    assert next_video(meta, 'a')['id'] == 'b'
+    meta = {'videos': [_video('a', 1, 1), _video('b', 1, 2, released='soon!')]}
+    assert next_video(meta, 'a')['id'] == 'b'
+
+
+def test_next_video_sorts_entries_tied_on_episode_with_a_non_string_release_date():
+    meta = {'videos': [
+        _video('a', 1, 1),
+        _video('b', 1, 2, released=123),
+        _video('c', 1, 2),
+    ]}
+    assert next_video(meta, 'a') is not None
