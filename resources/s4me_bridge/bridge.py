@@ -64,6 +64,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 # When Kodi's RunScript() invokes this file directly, CPython already put
 # its own directory at sys.path[0] - this is belt-and-suspenders for any
@@ -814,7 +815,12 @@ def _make_handler(state):
 
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's own naming convention
             path = self.path.split("?", 1)[0]
-            parts = [p for p in path.split("/") if p]
+            # Decode each segment: Rivulet (like stremio-core's
+            # URI_COMPONENT_ENCODE_SET) sends a series id as
+            # tt2699128%3A2%3A9, and BaseHTTPRequestHandler hands the path
+            # over still percent-encoded. Matching it raw made every series
+            # request fail `parse_stream_id` and answer an empty list.
+            parts = [unquote(p) for p in path.split("/") if p]
             try:
                 if path == "/manifest.json":
                     self._send_json(bh.build_manifest())
