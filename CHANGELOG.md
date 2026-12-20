@@ -4,6 +4,13 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.49.6
+
+- Fix: a torrent that stalls part-way through no longer skips to the next episode. Rivulet says so, re-buffers and resumes from where it stopped, up to three times before giving up.
+- Fix: resuming a torrent episode now buffers around the saved position instead of the start of the file.
+- Fix: a torrent is kept for two minutes after playback stops and stays alive while paused, so replaying or resuming it doesn't start from scratch.
+- Comes with rivulet-engine v0.35.0, installed automatically: updated BitTorrent library, and stalled reads are now logged.
+
 ## v0.49.5
 
 - Fix: security updates for the streaming server. Comes with rivulet-engine v0.34.1, installed automatically.
