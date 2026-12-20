@@ -1333,6 +1333,29 @@ def test_post_shutdown_with_header_returns_ok_and_sets_event(monkeypatch):
     assert event.is_set()
 
 
+@pytest.mark.parametrize("raw_id", ["tt2699128%3A2%3A9", "tt2699128:2:9"])
+def test_get_stream_decodes_percent_encoded_series_id(monkeypatch, raw_id):
+    """Rivulet encodes ':' in a series id (`%3A`, stremio-core's
+    URI_COMPONENT_ENCODE_SET); the route must decode it before parsing,
+    or every series request through Rivulet silently answers no streams."""
+    seen = []
+
+    def fake_handle(state, content_type_param, id_param):
+        seen.append((content_type_param, id_param, bh.parse_stream_id(id_param)))
+        return {"streams": [{"name": "S4Me x"}]}
+
+    monkeypatch.setattr(bridge, "_handle_stream_request", fake_handle)
+    handler_cls = bridge._make_handler(object())
+
+    status, _headers, body = _run_handler_request(
+        handler_cls, ("GET /stream/series/%s.json HTTP/1.0\r\n\r\n" % raw_id).encode(),
+    )
+
+    assert status == 200
+    assert json.loads(body) == {"streams": [{"name": "S4Me x"}]}
+    assert seen == [("series", "tt2699128:2:9", ("tt2699128", 2, 9))]
+
+
 def test_get_play_unknown_key_returns_404(monkeypatch):
     monkeypatch.setattr(bridge, "_MEGA_PLAY_REGISTRY", bh.TTLCache(1800))
     handler_cls = bridge._make_handler(object())
