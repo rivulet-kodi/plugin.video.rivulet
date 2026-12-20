@@ -4,6 +4,10 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.50.2
+
+- Fix: Stream4Me now shows streams for TV episodes, not only movies.
+
 ## v0.50.1
 
 - Comes with rivulet-engine v0.36.1, installed automatically: the offline-download API stays off unless a key is configured (Kodi doesn't use it), and the engine's Docker image picks up security fixes.
