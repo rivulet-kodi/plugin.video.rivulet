@@ -1081,8 +1081,7 @@ def test_catalog_drops_placeholders_appended_after_real_entries():
     client = AddonClient()
     client.session = FakeSession(responses=[_json_response({'metas': real + [_error_placeholder('Request timed out')]})])
 
-    # Non-dict items are skipped like upstream `VecSkipError`.
-    assert client.catalog('https://addon.example/manifest.json', 'movie', 'top') == _typed([real[0], real[2]])
+    assert client.catalog('https://addon.example/manifest.json', 'movie', 'top') == _typed(real)
 
 
 def _typed(metas, ctype='movie'):
@@ -1094,7 +1093,8 @@ def test_catalog_without_placeholders_is_returned_untouched():
     client = AddonClient()
     client.session = FakeSession(responses=[_json_response({'metas': real})])
 
-    assert client.catalog('https://addon.example/manifest.json', 'movie', 'top') == _typed(real)
+    # Non-dict items are skipped like upstream `VecSkipError`.
+    assert client.catalog('https://addon.example/manifest.json', 'movie', 'top') == _typed([real[0], real[2]])
 
 
 def test_a_preview_keeps_its_own_type():
