@@ -190,28 +190,28 @@ def test_platform_key_macos_arm64_is_not_mistaken_for_apple_mobile(monkeypatch):
 
 # --- PINNED_SHA256 / select_asset -------------------------------------------
 
-# Exact digests reviewed against the v0.36.0 GitHub release: computed
+# Exact digests reviewed against the v0.36.1 GitHub release: computed
 # locally from the downloaded assets and cross-checked against that
 # release's checksums.txt. Any drift here (wrong tag, tampered digest,
 # added/removed platform) must be a deliberate, reviewed edit to
 # lib/serverbin.py.
 EXPECTED_PINNED_SHA256 = {
-    ("Android", "arm64"): "0f5be91bf145e238054355d2f13a697a61197f394a10689fabb154847d8d49b3",
-    ("Android", "armv7"): "4e02ad648dbb1dcba0bfc743e70de0edc85fcd90b29e64d8b95fe5e19a69ac27",
-    ("Android", "i386"): "df811a2ef2842546017745fe81c603d472cfbd53de97f1c36fe58362434200be",
-    ("Android", "x86_64"): "9e2996a98f3bb3ad9c17002cc7ec41b1df225c55143352527d8d444237297a99",
-    ("Darwin", "arm64"): "f7161a12bdbd39ea15196945ce6645858afc717201cac1b4f5d5100c5edd8076",
-    ("Darwin", "x86_64"): "89b9791a994effc9b32752209c3793800ea73d5d91cd14ad38f52be401a9a036",
-    ("Linux", "arm64"): "aa7ab138762eae2f677b6d3eb0469a44bc1a2937028f69e03d0a42aa203e4d23",
-    ("Linux", "armv7"): "4a8ecc8daf4c770b99e171c91c7c929fc33989cdcce9569df123e612a41ff901",
-    ("Linux", "x86_64"): "cc745272040ffc0f309c6256ed00a495c44d5001b7f44f1d571cacc921f61926",
-    ("Windows", "arm64"): "57cfdf52e12fc28e581e2721e9fa5f42171f7cfad519e7a4c61a1c4193707d6d",
-    ("Windows", "x86_64"): "28ce6713b1f2d653a0fedd0e4a447c6b9820e1ef56afa8026f3348f186f66d61",
+    ("Android", "arm64"): "f6e9139d8e5382f59f4b84f9e478052dbf51deaba3f1345972658bc93e784fbb",
+    ("Android", "armv7"): "bbd922d7bc90b3a43dea7b8007795cec5e1ea864dd2edbe74e3df2a4c21ad8e6",
+    ("Android", "i386"): "6f36b1ee30213fe4f893741363b715ce3fb6fd29bb59a3facca0905f98d03e6c",
+    ("Android", "x86_64"): "b408d18b498c77ba413ae6d5abd59f8da402a46bd381752be006507849684ea1",
+    ("Darwin", "arm64"): "be44c57a9b0879f274b9fd89c62b4f23c60ef3297a7f0c413b14238375c4d0eb",
+    ("Darwin", "x86_64"): "5f9b017a4820adcb6158e867c88ee7a5d98c54e17842696fab0bdcc08ad83f2b",
+    ("Linux", "arm64"): "2629e864961c84064e536894d4bf66ca13fc8a60d50349464c5182418c3c8018",
+    ("Linux", "armv7"): "46911f2442bbd977a8a80fce9bc34ab8891da75753a3525c2d15fad6fc23037b",
+    ("Linux", "x86_64"): "df3bb0258d255f6879101e3aa78a057754359871aa3471f9de5593a5acff068f",
+    ("Windows", "arm64"): "fcb98a6fb1ab9e324496c1e135915921a04644ee364de8bb4c0d065f7eafd7ec",
+    ("Windows", "x86_64"): "e87327e298ca28918f5721e3ffb0bbc4daf84e46024a820a09928a5c0cd5db58",
 }
 
 
 def test_server_tag_is_pinned():
-    assert SERVER_TAG == "v0.36.0"
+    assert SERVER_TAG == "v0.36.1"
 
 
 def test_pinned_sha256_table_matches_reviewed_digests_exactly():
@@ -235,7 +235,7 @@ def test_select_asset_returns_deterministic_name_url_and_pinned_digest(
     assert asset is not None
     assert asset["name"] == expected_name
     assert asset["url"] == (
-        "https://github.com/%s/releases/download/v0.36.0/%s" % (GITHUB_REPO, expected_name))
+        "https://github.com/%s/releases/download/v0.36.1/%s" % (GITHUB_REPO, expected_name))
     assert asset["sha256"] == EXPECTED_PINNED_SHA256[(os_name, arch)]
 
 
@@ -334,7 +334,7 @@ def test_install_binary_downloads_verifies_pinned_checksum_and_installs(
     assert progress_calls[-1][1] == len(archive_bytes)
     assert len(fake_requests.calls) == 1
     assert fake_requests.calls[0]["url"] == (
-        "https://github.com/%s/releases/download/v0.36.0/rivulet-engine_Linux_x86_64.tar.gz"
+        "https://github.com/%s/releases/download/v0.36.1/rivulet-engine_Linux_x86_64.tar.gz"
         % GITHUB_REPO)
     assert not (tmp_path / ".stremio-server.part").exists()
     assert not os.path.exists(result_path + ".part")
