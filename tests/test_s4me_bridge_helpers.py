@@ -922,6 +922,57 @@ def test_resolve_passes_magnets_through_and_drops_torrent_files(monkeypatch):
     assert calls == []
 
 
+def _install_channel_play(monkeypatch, channel_id, play):
+    import types
+    module = types.ModuleType("channels.%s" % channel_id)
+    module.play = play
+    monkeypatch.setitem(sys.modules, "channels.%s" % channel_id, module)
+
+
+def test_resolve_runs_the_channel_play_hook_first(monkeypatch):
+    """cineblog01 lists stayonline.pro wrappers and unwraps them in its
+    own play(); resolving the wrapper made mixdrop fail every time."""
+    calls, _module = _install_fake_s4me(monkeypatch, [["mp4", "https://cdn/v.mp4"]], server="mixdrop")
+    _install_channel_play(
+        monkeypatch, "cineblog01",
+        lambda item: [_ServerItem("mixdrop", "https://mixdrop/e/abc", quality=None)],
+    )
+    (stream,) = bridge._resolve_streams_for_server_item(
+        "cineblog01", _ServerItem("mixdrop", "https://stayonline.pro/l/x/", quality="HD"),
+    )
+    assert calls == [("mixdrop", "https://mixdrop/e/abc")]
+    assert stream["url"] == "https://cdn/v.mp4"
+    assert "HD" in json.dumps(stream)
+
+
+def test_resolve_play_hook_turning_a_torrent_page_into_a_magnet(monkeypatch):
+    """1337x's findvideos() yields the torrent's web page; its play()
+    fetches the magnet, without which the item was dropped as unservable."""
+    _install_fake_s4me(monkeypatch, [], server="torrent")
+    magnet = "magnet:?xt=urn:btih:abc"
+    _install_channel_play(monkeypatch, "1337x", lambda item: [_ServerItem("torrent", magnet)])
+    (stream,) = bridge._resolve_streams_for_server_item(
+        "1337x", _ServerItem("torrent", "https://1337x.to/torrent/1/x/"),
+    )
+    assert stream["url"] == magnet
+
+
+def test_resolve_play_hook_returning_video_urls_skips_the_resolver(monkeypatch):
+    calls, _module = _install_fake_s4me(monkeypatch, [["mp4", "https://cdn/OTHER.mp4"]])
+    _install_channel_play(monkeypatch, "ch", lambda item: [["mp4", "https://cdn/direct.mp4"]])
+    (stream,) = bridge._resolve_streams_for_server_item("ch", _ServerItem("voe", "https://page/1"))
+    assert calls == []
+    assert stream["url"] == "https://cdn/direct.mp4"
+
+
+@pytest.mark.parametrize("play", [lambda item: [], lambda item: 1 / 0])
+def test_resolve_play_hook_failing_drops_the_item(monkeypatch, play):
+    calls, _module = _install_fake_s4me(monkeypatch, [["mp4", "https://cdn/v.mp4"]])
+    _install_channel_play(monkeypatch, "ch", play)
+    assert bridge._resolve_streams_for_server_item("ch", _ServerItem("voe", "https://page/1")) == []
+    assert calls == []
+
+
 def test_resolve_guards_a_raising_video_check(monkeypatch):
     """A raising `test_video_exists()` must mean "no video", not let
     servertools serve the stale result a previous title left behind."""
@@ -1000,6 +1051,41 @@ def test_pick_episode_keeps_zero_season():
 def test_pick_episode_no_match_returns_none():
     assert bh.pick_episode([], 1, 1) is None
     assert bh.pick_episode(None, 1, 1) is None
+
+
+def test_pick_episode_falls_back_to_the_title_without_labels():
+    """cineblog01 lists episodes with no season/episode set, only a
+    release name; matching on labels alone never found any of them."""
+    import types
+
+    def ep(title):
+        return types.SimpleNamespace(infoLabels={}, season="", episode="", title=title)
+
+    s1e9 = ep("[B]The.Leftovers.S01E09.ITA.WEB.mp4 >[/B]")
+    s2e9 = ep("[B]The.Leftovers.S02E09.ITA.WEB.mp4 >[/B]")
+    extra = ep("[B][COLOR 0xFF65B3DA] >[/COLOR][/B]")
+    assert bh.pick_episode([extra, s1e9, s2e9], 2, 9) is s2e9
+    assert bh.pick_episode([ep("Gomorra 3x05 - Titolo")], 3, 5) is not None
+    assert bh.pick_episode([s1e9], 1, 90) is None
+
+
+def test_pick_episode_compares_label_numbers_not_strings():
+    import types
+    ep = types.SimpleNamespace(infoLabels={"season": "01", "episode": "09"})
+    assert bh.pick_episode([ep], 1, 9) is ep
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("Show.S02E09.ITA.WEB.mp4", (2, 9)),
+    ("Show 1x06", (1, 6)),
+    ("Show 2×03", (2, 3)),
+    ("Stagione 3 Ep 2", (3, 2)),
+    ("Puntata 25", (1, 25)),
+    ("Serie X Stagione 1", None),
+    ("", None),
+])
+def test_season_episode_from_title(title, expected):
+    assert bh.season_episode_from_title(title) == expected
 
 
 # --- match_cache_key ----------------------------------------------------
