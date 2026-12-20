@@ -9,6 +9,7 @@ helpers decide which one it was and where a replay should buffer.
 """
 from lib.ui.playbackmeta import (
     STALL_SLACK_SECONDS,
+    resume_byte_estimate,
     resume_window_start,
     stall_point,
     stall_resume_ms,
@@ -37,7 +38,8 @@ def test_a_stall_at_the_very_start_still_counts():
 
 def test_unknown_or_unreadable_samples_are_never_a_stall():
     for position, total in ((None, 3000.0), (100.0, None), (100.0, 0), (100.0, -5.0), (-1.0, 3000.0),
-                            ('x', 3000.0), (100.0, 'y'), (float('nan'), 3000.0), (100.0, float('nan'))):
+                            ('x', 3000.0), (100.0, 'y'), (float('nan'), 3000.0), (100.0, float('nan')),
+                            (100.0, float('inf')), (float('inf'), 3000.0), (float('-inf'), 3000.0)):
         assert stall_point(position, total) is None, (position, total)
 
 
@@ -63,3 +65,25 @@ def test_the_resume_window_is_clamped_inside_the_file():
 def test_the_resume_window_is_unknown_without_a_length_duration_or_position():
     for args in ((None, 1, 1, 1), (0, 1, 1, 1), (100, 0, 1, 1), (100, 1, 0, 1), (100, 1, 1, 0), ('x', 1, 1, 1)):
         assert resume_window_start(*args) is None, args
+
+
+def test_a_sample_below_the_resume_floor_is_judged_at_the_floor():
+    # The resume seek had not happened when the clock was read: 0 s, floor 44:16.
+    assert stall_point(0.0, 7200.0, floor_s=2656.685) == (2656685, 7200000)
+    assert stall_point(3000.0, 7200.0, floor_s=2656.685) == (3000000, 7200000)  # a later sample stands
+    assert stall_point(0.0, 7200.0) == (0, 7200000)  # no floor: start over
+
+
+def test_a_floor_never_turns_an_unreadable_sample_into_a_stall_and_a_floor_past_the_slack_is_an_end():
+    assert stall_point(-1.0, 7200.0, floor_s=100.0) is None
+    assert stall_point(float('nan'), 7200.0, floor_s=100.0) is None
+    assert stall_point(0.0, 7200.0, floor_s=7190.0) is None  # the point itself is within the slack of the end
+    assert stall_point(100.0, 7200.0, floor_s=float('inf')) == (100000, 7200000)  # an unusable floor is ignored
+
+
+def test_the_byte_estimate_is_the_constant_bitrate_offset_of_the_position():
+    assert resume_byte_estimate(1000 * MIB, 600_000, 2_400_000) == 250 * MIB
+    assert resume_byte_estimate(1000 * MIB, 9_000_000, 2_400_000) == 1000 * MIB  # past the duration: the end
+    assert resume_byte_estimate(0, 600_000, 2_400_000) is None
+    assert resume_byte_estimate(1000 * MIB, 0, 2_400_000) is None
+    assert resume_byte_estimate(None, 600_000, 2_400_000) is None

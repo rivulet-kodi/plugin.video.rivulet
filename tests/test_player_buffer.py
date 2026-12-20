@@ -1545,9 +1545,13 @@ class _InlineThread:
         self._target()
 
 
-def _watch(player, monkeypatch):
+def _watch(player, monkeypatch, pin):
     monkeypatch.setattr(player.threading, 'Thread', _InlineThread)
-    player._watch_playback_end()
+    player._watch_playback_end(pin)
+
+
+def _claimed(player, info_hash=INFO_HASH):
+    return info_hash in player._prebuffering
 
 
 class _IndexedPin(_SessionPin):
@@ -1567,7 +1571,7 @@ def test_release_keeps_the_engine_while_the_same_torrent_is_being_prebuffered(ko
     ended_during = []
     monkeypatch.setattr(
         player, '_poll_stats_best_effort',
-        lambda *a, **k: ended_during.append((player._end_session_if(old_pin), player._prebuffer_claimed(INFO_HASH))),
+        lambda *a, **k: ended_during.append((player._end_session_if(old_pin), _claimed(player))),
     )
 
     proceed, _url, _name = player._prebuffer_torrent(
@@ -1579,7 +1583,7 @@ def test_release_keeps_the_engine_while_the_same_torrent_is_being_prebuffered(ko
     assert ended_during == [(None, True)]
     assert old_pin.stopped  # the pin always stops...
     assert server.removed == []  # ...but the engine stays
-    assert player._prebuffer_claimed(INFO_HASH) is False  # claim released with the pre-buffer
+    assert _claimed(player) is False  # claim released with the pre-buffer
 
 
 def test_the_prebuffer_claim_is_released_when_it_fails_or_is_cancelled(kodi_stubs, monkeypatch):
@@ -1593,7 +1597,27 @@ def test_the_prebuffer_claim_is_released_when_it_fails_or_is_cancelled(kodi_stub
     )
 
     assert proceed is False
-    assert player._prebuffer_claimed(INFO_HASH) is False
+    assert _claimed(player) is False
+
+
+def test_the_prebuffer_claim_is_released_when_the_front_cannot_be_read(kodi_stubs, monkeypatch):
+    """Not cancelled and not an exception: the budget runs out below the header
+    floor (`_FILL_EMPTY`), the pre-buffer fails, and the claim must still go."""
+    from lib.stremio.server import ServerError
+
+    player = kodi_stubs.player
+    script = _ServerScript(
+        create_engine_result={}, iter_front_attempts=[ServerError('GET failed: ReadTimeout')],
+    ).install(monkeypatch, player)
+
+    proceed, _url, _name = player._prebuffer_torrent(
+        script.build_class()('http://server'), _torrent_stream(fileIdx=0), 'http://server/x/0',
+        player.RivuletProgress(), _NullMonitor(),
+    )
+
+    assert proceed is False
+    assert len(script.iter_front_calls) == player._MAX_FRONT_ATTEMPTS  # the whole budget was spent
+    assert _claimed(player) is False
 
 
 def test_release_removes_the_engine_again_once_the_prebuffer_is_gone(kodi_stubs):
@@ -1603,7 +1627,7 @@ def test_release_removes_the_engine_again_once_the_prebuffer_is_gone(kodi_stubs)
     player._claim_prebuffer(INFO_HASH)
     player._claim_prebuffer(INFO_HASH)
     player._unclaim_prebuffer(INFO_HASH)
-    assert player._prebuffer_claimed(INFO_HASH)  # two overlapping pre-buffers: one is still running
+    assert _claimed(player)  # two overlapping pre-buffers: one is still running
     player._unclaim_prebuffer(INFO_HASH)
 
     player._end_session_if(pin)
@@ -1620,7 +1644,7 @@ def test_the_watcher_polls_the_engine_every_minute_while_playing_then_holds_the_
     player._register_session(server, INFO_HASH, pin)
     env.player_is_playing = lambda n: n <= 130  # a 130 s video, pauses included
 
-    _watch(player, monkeypatch)
+    _watch(player, monkeypatch, pin)
 
     assert server.stats == [(INFO_HASH, 2, player._ENGINE_STATS_TIMEOUT)] * 2  # at 60 s and 120 s
     assert len(env.wait_calls) == 130 + int(player._SESSION_GRACE_SECONDS)
@@ -1644,7 +1668,7 @@ def test_a_session_superseded_during_the_grace_is_left_to_its_successor(kodi_stu
 
     env.monitor_abort = stall_replay
 
-    _watch(player, monkeypatch)
+    _watch(player, monkeypatch, old_pin)
 
     assert server.removed == []  # the replayed torrent keeps what it downloaded
     assert not new_pin.stopped
@@ -1660,7 +1684,7 @@ def test_a_kodi_shutdown_during_the_grace_releases_the_session_at_once(kodi_stub
     env.player_is_playing = lambda n: n <= 3
     env.monitor_abort = lambda n: n >= 6
 
-    _watch(player, monkeypatch)
+    _watch(player, monkeypatch, pin)
 
     assert server.removed == [INFO_HASH]
     assert len(env.wait_calls) == 6
@@ -1673,7 +1697,7 @@ def test_a_session_whose_playback_never_started_is_released_without_the_grace(ko
     player._register_session(server, INFO_HASH, pin)
     env.player_is_playing = False
 
-    _watch(player, monkeypatch)
+    _watch(player, monkeypatch, pin)
 
     assert server.removed == [INFO_HASH]
     assert len(env.wait_calls) == int(player._PLAYBACK_START_WAIT_SECONDS)
@@ -1686,7 +1710,13 @@ def test_resolve_with_a_resume_point_skips_the_prompt_and_threads_it_to_the_preb
     _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
     recorded = []
     seen = []
+    accepted = []
     monkeypatch.setattr(player, '_record_now_playing', lambda *a: recorded.append(a[-1]))
+
+    def no_lookup(*_args):
+        raise AssertionError('the stored progress was looked up although the caller chose the resume point')
+
+    monkeypatch.setattr(player, '_ask_resume_point', no_lookup)
 
     def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None, resume=None):
         seen.append(resume)
@@ -1696,10 +1726,12 @@ def test_resolve_with_a_resume_point_skips_the_prompt_and_threads_it_to_the_preb
 
     played = player.play_direct(
         {'infoHash': INFO_HASH, 'fileIdx': 0}, 'movie', 'tt98', resume=(2_651_400, 7_200_000),
+        on_resume=accepted.append,
     )
 
     assert played is True
     assert env.dialog_yesno_prompts == []  # no resume prompt
+    assert accepted == [(2_651_400, 7_200_000)]
     assert seen == [(2_651_400, 7_200_000)]
     assert recorded == [2_651_400]  # the service's onAVStarted seeks there
 
@@ -1728,42 +1760,187 @@ def test_a_resume_point_chosen_in_the_prompt_reaches_the_prebuffer_with_its_dura
     assert seen == [(2_656_000, 7_200_000)]
 
 
-# --- stored_position_ms: the prompt-free progress lookup stall recovery uses ----
-
-
-def test_stored_position_is_keyed_on_the_show_id_and_episode_and_needs_no_prompt(kodi_stubs, monkeypatch):
+def test_the_resume_point_play_direct_starts_at_is_reported_to_on_resume(kodi_stubs, monkeypatch):
+    """What the viewer answered, not what is stored: accepted -> the pair,
+    declined (Start Over) -> None, with the stored progress untouched."""
     player = kodi_stubs.player
-    asked = []
+    _ServerScript(resolve_url='https://example.com/a.mp4').install(monkeypatch, player)
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: None)
 
     class _Store:
         def get_progress(self, stype, sid, video_id):
-            asked.append((stype, sid, video_id))
-            return {'position_ms': 2_656_685, 'duration_ms': 7_200_000}
+            return {'position_ms': 1_800_000, 'duration_ms': 3_600_000}
 
     monkeypatch.setattr(player, 'get_store', lambda: _Store())
+    reported = []
+    answers = iter([True, False])
+    monkeypatch.setattr(player, 'confirm', lambda *a: next(answers))
 
-    position = player.stored_position_ms('series', 'pickerid', 's1e3', {'meta': {'id': 'tt1'}})
+    assert player.play_direct({'url': 'https://example.com/a.mp4'}, 'movie', 'tt1', on_resume=reported.append)
+    assert player.play_direct({'url': 'https://example.com/a.mp4'}, 'movie', 'tt1', on_resume=reported.append)
 
-    assert position == 2_656_685
-    assert asked == [('series', 'tt1', 's1e3')]
-    assert kodi_stubs.env.dialog_yesno_prompts == []
+    assert reported == [(1_800_000, 3_600_000), None]
 
 
-def test_stored_position_is_zero_without_progress_or_when_the_store_breaks(kodi_stubs, monkeypatch):
+def test_a_stream_with_an_unusable_info_hash_keeps_its_resolved_url_and_claims_nothing(kodi_stubs, monkeypatch):
+    """A stream carrying a direct URL AND a list `infoHash` resolves to the URL; the
+    pre-buffer must neither raise (an unhashable claim key) nor touch the engine."""
     player = kodi_stubs.player
+    env = kodi_stubs.env
+    script = _ServerScript(resolve_url='https://example.com/a.mp4').install(monkeypatch, player)
 
-    class _Empty:
-        def get_progress(self, *args):
-            return None
+    played = player.play_direct(
+        {'url': 'https://example.com/a.mp4', 'infoHash': [INFO_HASH]}, 'movie', 'tt1',
+    )
 
-    class _Broken:
-        def get_progress(self, *args):
-            raise RuntimeError('corrupt cache')
+    assert played is True
+    assert env.player_play_calls[0][0] == 'https://example.com/a.mp4'
+    assert script.create_engine_calls == [] and script.iter_front_calls == []
+    assert player._prebuffering == {}
 
-    class _NoPosition:
-        def get_progress(self, *args):
-            return {'position_ms': None, 'duration_ms': 100}
 
-    for store in (_Empty(), _Broken(), _NoPosition()):
-        monkeypatch.setattr(player, 'get_store', lambda store=store: store)
-        assert player.stored_position_ms('movie', 'tt1', None, None) == 0
+def test_a_claim_waits_for_a_removal_of_its_torrent_that_is_already_on_the_wire(kodi_stubs):
+    """The removal's claim check and its request are two steps: a pre-buffer
+    claiming in between must not be followed by the request."""
+    import threading
+
+    player = kodi_stubs.player
+    order = []
+    removing, finish = threading.Event(), threading.Event()
+
+    class _SlowServer:
+        def remove_engine(self, info_hash, timeout=None):
+            removing.set()
+            finish.wait(5)
+            order.append('removed')
+
+    old_pin = _SessionPin()
+    player._register_session(_SlowServer(), INFO_HASH, old_pin)
+    ender = threading.Thread(target=player._end_session_if, args=(old_pin,))
+    ender.start()
+    assert removing.wait(5)
+
+    def claim():
+        player._claim_prebuffer(INFO_HASH)
+        order.append('claimed')
+
+    claimer = threading.Thread(target=claim)
+    claimer.start()
+    claimer.join(0.3)
+    assert claimer.is_alive()  # parked behind the removal
+    assert not _claimed(player)
+
+    finish.set()
+    ender.join(5)
+    claimer.join(5)
+
+    assert order == ['removed', 'claimed']
+    assert _claimed(player)
+    assert player._removing == {}
+
+
+def test_a_claim_of_another_torrent_does_not_wait_for_a_removal(kodi_stubs):
+    import threading
+
+    player = kodi_stubs.player
+    removing, finish = threading.Event(), threading.Event()
+
+    class _SlowServer:
+        def remove_engine(self, info_hash, timeout=None):
+            removing.set()
+            finish.wait(5)
+
+    old_pin = _SessionPin()
+    player._register_session(_SlowServer(), INFO_HASH, old_pin)
+    ender = threading.Thread(target=player._end_session_if, args=(old_pin,))
+    ender.start()
+    try:
+        assert removing.wait(5)
+        player._claim_prebuffer('f' * 40)  # returns at once
+        assert 'f' * 40 in player._prebuffering
+    finally:
+        finish.set()
+        ender.join(5)
+
+
+def test_a_direct_stream_starts_no_watcher_and_leaves_the_previous_sessions_grace_alone(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    _ServerScript(resolve_url='https://example.com/a.mp4').install(monkeypatch, player)
+    old_pin = _SessionPin()
+    player._register_session(_SessionServer(), INFO_HASH, old_pin)  # a torrent still in its grace
+    watched = []
+    monkeypatch.setattr(player, '_watch_playback_end', watched.append)
+
+    assert player.play_direct({'url': 'https://example.com/a.mp4'}, 'movie', 'tt1') is True
+    player.play(7, {'url': 'https://example.com/a.mp4'}, 'movie', 'tt1')
+
+    assert watched == [None, None]
+    assert player._current_pin() is old_pin
+
+
+def test_a_torrent_handoff_watches_the_pin_it_registered(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
+    old_pin, new_pin = _SessionPin(), _SessionPin()
+    server = _SessionServer()
+    player._register_session(server, 'a' * 40, old_pin)
+
+    def fake_prebuffer(_server, stream, url, dialog, monitor, item_meta=None, resume=None):
+        player._register_session(server, INFO_HASH, new_pin)
+        return True, url, None
+
+    monkeypatch.setattr(player, '_prebuffer_torrent', fake_prebuffer)
+    watched = []
+    monkeypatch.setattr(player, '_watch_playback_end', watched.append)
+
+    assert player.play_direct({'infoHash': INFO_HASH, 'fileIdx': 0}, 'movie', 'tt1') is True
+
+    assert watched == [new_pin]
+
+
+def test_a_watcher_for_no_pin_is_never_started(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    started = []
+
+    class _Thread:
+        def __init__(self, *a, **k):
+            started.append(1)
+
+        def start(self):
+            started.append(2)
+
+    monkeypatch.setattr(player.threading, 'Thread', _Thread)
+
+    player._watch_playback_end(None)
+
+    assert started == []
+
+
+def test_a_cancelled_stats_wait_is_reported_as_cancelled_not_as_missing_stats(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    monkeypatch.setattr(player, 'wait_cancellable', lambda *a, **k: player.CANCELLED)
+
+    class _Dialog:
+        def iscanceled(self):
+            return False
+
+    assert player._poll_stats_best_effort(_SessionServer(), INFO_HASH, None, _Dialog()) is player.CANCELLED
+
+
+def test_a_shutdown_during_the_stats_wait_stops_the_fill_before_any_read(kodi_stubs, monkeypatch):
+    """`wait_cancellable()` reports a Kodi shutdown without marking the dialog
+    cancelled: the fill used to read that as "no stats" and start a Range request."""
+    player = kodi_stubs.player
+    script = _ServerScript(
+        create_engine_result={'files': [{'length': 50 * 1024 * 1024}]}, iter_front_attempts=[[DEFAULT_TARGET_BYTES]],
+    ).install(monkeypatch, player)
+    monkeypatch.setattr(player, '_poll_stats_best_effort', lambda *a, **k: player.CANCELLED)
+
+    proceed, _url, _name = player._prebuffer_torrent(
+        script.build_class()('http://server'), _torrent_stream(fileIdx=0), 'http://server/x/0',
+        player.RivuletProgress(), _NullMonitor(),
+    )
+
+    assert proceed is False
+    assert script.iter_front_calls == []
+    assert _claimed(player) is False

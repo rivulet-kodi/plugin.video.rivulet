@@ -1666,7 +1666,7 @@ def test_resume_prebuffer_window_read_resumes_from_what_the_attempt_already_got(
     assert [args[3] for args in pins] == [window + 5 * MIB]
 
 
-def test_resume_prebuffer_without_a_known_length_keeps_buffering_the_front_only(kodi_stubs, monkeypatch):
+def test_resume_prebuffer_whose_length_stays_unknown_keeps_buffering_the_front_only(kodi_stubs, monkeypatch):
     script = _ServerScript(create_engine_result={}, iter_front_attempts=[[DEFAULT_TARGET_BYTES]])
 
     (proceed, _url, _filename), pins = _prebuffer_with_resume(
@@ -1674,8 +1674,109 @@ def test_resume_prebuffer_without_a_known_length_keeps_buffering_the_front_only(
     )
 
     assert proceed is True
-    assert script.iter_front_calls == [(INFO_HASH, 0, DEFAULT_TARGET_BYTES)]
+    # The small front read that waited for the length, then the plain front buffer.
+    assert script.iter_front_calls == [(INFO_HASH, 0, 2 * MIB), (INFO_HASH, 0, DEFAULT_TARGET_BYTES)]
+    assert script.iter_front_start_bytes == [0, 0]
     assert [args[3] for args in pins] == [DEFAULT_TARGET_BYTES]
+
+
+def test_resume_prebuffer_takes_the_length_a_missed_warm_request_left_from_the_first_stats_poll(
+    kodi_stubs, monkeypatch,
+):
+    """The warm /create timed out; the stats poll of the front read carries the
+    length, and that - not the front-only commitment made without it - decides."""
+    window = 250 * MIB - 5 * MIB // 4
+    script = _ServerScript(
+        create_engine_results=[{}, _stats_with_length(1000 * MIB)],  # the warm one has no files yet
+        iter_front_attempts=[[2 * MIB], [5 * MIB]],
+    )
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is True
+    assert script.iter_front_start_bytes == [0, window]  # the window around the resume point, not the front
+    assert [args[3] for args in pins] == [window + 5 * MIB]
+
+
+def test_resume_window_must_reach_the_estimated_seek_byte_before_an_early_start(kodi_stubs, monkeypatch):
+    """The window opens 1.25 MiB BEFORE the seek byte. A first read of 600 KiB
+    clears the header floor and, against a fast swarm, used to start playback
+    on bytes Kodi's seek never touches."""
+    window = 250 * MIB - 5 * MIB // 4
+    stats = dict(_stats_with_length(1000 * MIB), downloadSpeed=500 * MIB)
+    script = _ServerScript(
+        create_engine_result=stats,
+        iter_front_attempts=[[2 * MIB], [600 * 1024], [5 * MIB - 600 * 1024]],
+    )
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is True
+    assert script.iter_front_start_bytes == [0, window, window + 600 * 1024]
+    assert [args[3] for args in pins] == [window + 5 * MIB]
+
+
+def test_resume_window_may_start_early_once_it_got_past_the_seek_byte_and_a_margin(kodi_stubs, monkeypatch):
+    window = 250 * MIB - 5 * MIB // 4
+    seek_margin = 5 * MIB // 4 + 512 * 1024  # the seek byte, plus the header floor
+    stats = dict(_stats_with_length(1000 * MIB), downloadSpeed=500 * MIB)
+    script = _ServerScript(create_engine_result=stats, iter_front_attempts=[[2 * MIB], [seek_margin]])
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is True
+    assert len(script.iter_front_calls) == 2  # no third read
+    assert [args[3] for args in pins] == [window + seek_margin]
+
+
+def test_resume_window_that_never_reaches_the_seek_byte_falls_back_to_the_front(kodi_stubs, monkeypatch):
+    from lib.stremio.server import ServerError
+
+    window = 250 * MIB - 5 * MIB // 4
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB),
+        iter_front_attempts=[[2 * MIB], [600 * 1024], ServerError('GET failed: ReadTimeout')],
+    )
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is True  # the front is readable, as before
+    assert [args[3] for args in pins] == [window + 600 * 1024]
+    assert any(
+        'not reachable, starting on the front' in msg
+        for msg, level in kodi_stubs.env.log_calls if level == kodi_stubs.compat.xbmc.LOGINFO
+    )
+
+
+def test_a_shutdown_during_the_resume_stage_stats_wait_stops_before_the_window_read(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    script = _ServerScript(
+        create_engine_result=_stats_with_length(1000 * MIB), iter_front_attempts=[[2 * MIB], [5 * MIB]],
+    )
+    polls = []
+    real_poll = player._poll_stats_best_effort
+
+    def poll(*args, **kwargs):
+        polls.append(1)
+        return real_poll(*args, **kwargs) if len(polls) < 2 else player.CANCELLED
+
+    monkeypatch.setattr(player, '_poll_stats_best_effort', poll)
+
+    (proceed, _url, _filename), pins = _prebuffer_with_resume(
+        kodi_stubs, monkeypatch, script, resume=(600_000, 2_400_000),
+    )
+
+    assert proceed is False
+    assert pins == []
+    assert script.iter_front_start_bytes == [0]  # the window read never started
 
 
 def test_resume_prebuffer_near_the_start_of_the_file_is_just_the_front_buffer(kodi_stubs, monkeypatch):
