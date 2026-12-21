@@ -42,7 +42,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from lib import iptv, library, procflags, s4me, serverenv
+from lib import iptv, library, logrotate, procflags, s4me, serverenv
 from lib import settings as _settings
 from lib.store import Store
 from lib.stremio.api import StremioAPI
@@ -57,6 +57,10 @@ PROBE_TIMEOUT = 2.0
 
 # Restart backoff schedule for a crashing child: 5s, 10s, 30s, then capped at 30s.
 RESTART_BACKOFF = (5, 10, 30)
+#: Wait before retrying a settings-restart stop that raised (an unkillable
+#: child): each attempt can itself block for 2x the stop grace and logs an
+#: error, so it must not run on every 1 s sleep slice.
+RESTART_STOP_RETRY_INTERVAL = 30.0
 
 # Backoff schedule for a failing binary download attempt: retry after
 # 30s, 60s, then every 5 minutes -- recovers automatically from a
@@ -91,17 +95,6 @@ LIBRARY_PULL_BATCH = 100
 MIN_STABLE_UPTIME = 60.0
 
 LOG_FILENAME = "server.log"
-LOG_ROTATE_BYTES = 5 * 1024 * 1024
-# main()'s HEALTHY branch calls ServerProcess.maybe_rotate_log() every tick
-# (HEALTHY_POLL_INTERVAL, 2s), but a live child's log is only ever worth
-# re-checking this coarsely: start()'s own _rotate_log() already handles the
-# common case (rotate right before spawning), so the periodic check exists
-# only to bound growth across a crash-free multi-day session -- a real risk
-# on a near-full SD/eMMC box with a chatty rivulet-engine binary. Gating the
-# stat() to once per this many seconds keeps the idle-loop no-disk-touch
-# property intact for every tick except one: 288 stats/day instead of 43200
-# (one per 2s tick) for the exact same detection latency that matters here.
-LOG_ROTATE_CHECK_INTERVAL = 300.0
 
 # Default `ServerProcess.stop()` grace. rivulet-engine answers SIGTERM by
 # draining its HTTP/HTTPS listeners for up to 5s (`shutOne` in
@@ -409,14 +402,38 @@ def probe_listening(server_url, timeout=PROBE_TIMEOUT):
     before) rather than a raw socket, which would silently mishandle
     https:// URLs, non-default ports, and non-ASCII hosts.
     """
+    import base64
+    import http.client
     import socket
     import urllib.error
     import urllib.request
+    from urllib.parse import unquote, urlsplit
 
     base = server_url.rstrip("/")
+    headers = {}
+    try:
+        parts = urlsplit(base)
+        if parts.username is not None:
+            # urllib treats `user:pw@` as part of the hostname and never
+            # authenticates with it (ServerClient, via requests, does), so
+            # probe the bare host and send the credentials as Basic auth.
+            token = "%s:%s" % (unquote(parts.username), unquote(parts.password or ""))
+            headers["Authorization"] = "Basic " + base64.b64encode(token.encode("utf-8")).decode("ascii")
+            host = parts.hostname
+            if ":" in host:
+                host = "[%s]" % host
+            netloc = host if parts.port is None else "%s:%d" % (host, parts.port)
+            base = parts._replace(netloc=netloc).geturl()
+    except (ValueError, UnicodeError):
+        return False
     for path in PROBE_PATHS:
         try:
-            with urllib.request.urlopen(base + path, timeout=timeout):
+            request = urllib.request.Request(base + path)
+            for name, value in headers.items():
+                # Unredirected: credentials for this host must not follow a
+                # redirect to another one.
+                request.add_unredirected_header(name, value)
+            with urllib.request.urlopen(request, timeout=timeout):
                 pass
             return True
         except urllib.error.HTTPError as exc:
@@ -425,15 +442,17 @@ def probe_listening(server_url, timeout=PROBE_TIMEOUT):
             # ResourceWarning, which the test suite promotes to a failure.
             exc.close()
             return True
-        except (urllib.error.URLError, socket.timeout, ConnectionError, OSError,
-                ValueError, UnicodeError):
+        except (urllib.error.URLError, http.client.HTTPException, socket.timeout,
+                ConnectionError, OSError, ValueError, UnicodeError):
             # Anything urlopen raises for "nothing reachable at this path":
             # refused/unresolvable/TLS-failed connections (URLError, whose
             # .reason is usually one of these OSErrors), a read timeout
             # (socket.timeout, a URLError subclass pre-3.10 but a bare
             # TimeoutError alias from 3.10+), and malformed input
             # (ValueError for an unsupported scheme, UnicodeError for a
-            # non-ASCII host) -- server_url is free-text, so all of these
+            # non-ASCII host), and a non-HTTP listener or a URL with
+            # illegal characters (http.client.BadStatusLine/InvalidURL,
+            # which urllib does not wrap) -- server_url is free-text, so all of these
             # are expected user-input outcomes, not bugs. A bare `except
             # Exception` here would also swallow real programming errors
             # (AttributeError/TypeError) silently turning them into a
@@ -473,31 +492,11 @@ class ServerProcess:
         env.update(self.extra_env)
         return env
 
-    def _rename_to_backup(self):
-        """Rename `log_path` -> `log_path + ".1"`, replacing any existing
-        backup. No size check here -- callers that already know the file
-        is oversized (both `_rotate_log()` and `maybe_rotate_log()`) call
-        this directly so the check itself is never duplicated."""
-        try:
-            backup = self.log_path + ".1"
-            if os.path.exists(backup):
-                os.remove(backup)
-            os.rename(self.log_path, backup)
-        except OSError:
-            pass
-
-    def _rotate_log(self):
-        try:
-            if os.path.getsize(self.log_path) > LOG_ROTATE_BYTES:
-                self._rename_to_backup()
-        except OSError:
-            pass
-
     def start(self):
         if self.running:
             return
         os.makedirs(self.app_path, exist_ok=True)
-        self._rotate_log()
+        logrotate.rotate_if_oversized(self.log_path)
         try:
             self._log_fh = open(self.log_path, "a", buffering=1)
             self._proc = subprocess.Popen(
@@ -585,23 +584,12 @@ class ServerProcess:
         gate catches it.
         """
         now = time.monotonic()
-        if self._last_rotate_check is not None and now - self._last_rotate_check < LOG_ROTATE_CHECK_INTERVAL:
+        if not logrotate.check_due(self._last_rotate_check, now):
             return
         self._last_rotate_check = now
-        live_path = self.log_path if os.path.exists(self.log_path) else self.log_path + ".1"
-        try:
-            oversized = os.path.getsize(live_path) > LOG_ROTATE_BYTES
-        except OSError:
-            return
-        if not oversized:
-            return
-        if live_path == self.log_path:
-            self._rename_to_backup()
-            if os.path.exists(self.log_path):
-                # Rename failed (Windows: open file, WinError 32) --
-                # bound growth anyway by resetting the live fd.
-                self._truncate_live_log()
-        else:
+        if logrotate.rotate_live_log(self.log_path) is not None:
+            # Either `.1` itself is oversized again or the rename failed
+            # (Windows, open file): bound growth by resetting the live fd.
             self._truncate_live_log()
 
     def poll(self):
@@ -646,6 +634,10 @@ class ServerProcess:
 
 
 class _AbortRequested(Exception):
+    #: Read by lib.serverbin: an abort is not a corrupt download, so the
+    #: `.part` file stays for the next start to resume.
+    keeps_partial = True
+
     """Raised by main()'s download-progress callback (passed to
     serverbin.install_binary()) so a multi-minute binary download unwinds
     the instant Kodi requests shutdown, instead of blocking
@@ -1559,7 +1551,12 @@ class ServiceMonitor:
         self._addon = addon
         self._settings = settings
         self._translate_path = translate_path
-        self.restart_requested = False
+        #: Set by `onSettingsChanged()` (Kodi's callback thread), consumed by
+        #: the supervisor thread: an Event so a change landing mid-consume is
+        #: never overwritten by a plain attribute write. The consumer clears
+        #: it BEFORE re-reading settings, so such a change is either seen by
+        #: that read or leaves the flag set for the next tick.
+        self._restart_event = threading.Event()
         #: Set by any settings change; the supervisor's sliced sleep wakes on
         #: it so settings read live each tick (`s4me_enable`, `s4me_port`)
         #: apply promptly instead of after the loop interval.
@@ -1609,6 +1606,17 @@ class ServiceMonitor:
             tuple(sorted(self.extra_settings.items())),
         )
 
+    @property
+    def restart_requested(self):
+        return self._restart_event.is_set()
+
+    @restart_requested.setter
+    def restart_requested(self, value):
+        if value:
+            self._restart_event.set()
+        else:
+            self._restart_event.clear()
+
     def onSettingsChanged(self):
         self.wake_requested = True
         prev = self._snapshot()
@@ -1652,6 +1660,11 @@ class LoopState:
         # server" note is logged once per change, not once per tick:
         # None (unknown yet), "embedded", "external" or "disabled".
         self.server_mode = None
+        # A settings restart whose stop() raised: the consumed
+        # `restart_requested` is carried here, retried once the clock
+        # reaches `restart_retry_at` (not on every tick).
+        self.restart_pending = False
+        self.restart_retry_at = None
 
     def reset_download(self):
         self.download_backoff_idx = 0
@@ -1908,10 +1921,21 @@ class Supervisor:
 
         if self.monitor.restart_requested:
             self.monitor.restart_requested = False
+            state.restart_pending = True
+            state.restart_retry_at = None
+        if state.restart_pending:
+            if state.restart_retry_at is not None and self._clock() < state.restart_retry_at:
+                return
             if state.proc is not None:
                 self._info("settings changed, restarting embedded server")
-                if self._stop_process(state.proc):
-                    state.proc = None
+                if not self._stop_process(state.proc):
+                    # The old engine is still alive with the stale settings:
+                    # retry the stop later instead of leaving it running for
+                    # the session (or hammering it every tick).
+                    state.restart_retry_at = self._clock() + RESTART_STOP_RETRY_INTERVAL
+                    return
+                state.proc = None
+            state.restart_pending = False
             state.backoff_idx = 0
             state.server_mode = None
             state.notified_missing = False
@@ -2200,7 +2224,11 @@ class Supervisor:
                 self.tick_progress_and_restart(state)
                 self._sync_bridge()
 
-                interval, should_break = self.dispatch(state)
+                try:
+                    interval, should_break = self.dispatch(state)
+                except Exception as exc:  # noqa: BLE001 - a stray error in one tick must not end supervision
+                    self._error(f"supervision tick failed: {exc!r}")
+                    interval, should_break = HEALTHY_POLL_INTERVAL, False
                 if should_break:
                     break
                 self._sync_iptv_addon(self.state)

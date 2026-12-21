@@ -83,3 +83,20 @@ def oversized_live_log(log_path):
     except OSError:
         return None
     return live_path if oversized else None
+
+
+def rotate_live_log(log_path):
+    """The periodic rotation of a log the engine still has open: rename it
+    aside when `oversized_live_log()` finds it oversized.
+
+    Returns the path the caller must still truncate to bound growth, else
+    None: the live file when it is already the `.1` backup (no third name
+    to rotate into), or `log_path` itself when the rename failed
+    (Windows, open file)."""
+    live_path = oversized_live_log(log_path)
+    if live_path is None:
+        return None
+    if live_path != log_path:
+        return live_path
+    rename_to_backup(log_path)
+    return log_path if os.path.exists(log_path) else None
