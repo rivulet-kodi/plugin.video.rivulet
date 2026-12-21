@@ -1629,8 +1629,8 @@ msgid "My player decodes Dolby Vision FEL"
 msgstr "Mi reproductor decodifica Dolby Vision FEL"
 
 msgctxt "#30677"
-msgid "Ranks Dolby Vision FEL sources first, then P7, within each resolution, whatever their size. Turn on only if your player and display decode the FEL layer."
-msgstr "Coloca primero las fuentes Dolby Vision FEL y luego P7 dentro de cada resolución, sin importar el tamaño. Actívalo solo si tu reproductor y pantalla decodifican la capa FEL."
+msgid "Ranks Dolby Vision FEL sources first, then P7: within each resolution when sorting by quality, overall when sorting by size or seeders. No effect with \"Do not sort\". Turn on only if your player and display decode the FEL layer."
+msgstr "Coloca primero las fuentes Dolby Vision FEL y luego P7: dentro de cada resolución al ordenar por calidad, en toda la lista al ordenar por tamaño o seeders. Sin efecto con «No ordenar». Actívalo solo si tu reproductor y pantalla decodifican la capa FEL."
 
 msgctxt "#30678"
 msgid "Only Dolby Vision FEL streams"
