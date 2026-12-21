@@ -454,12 +454,13 @@ class _ConfirmWindow(BaseWindow):
     """`confirm()`'s window: a real `doModal()` screen (see the module
     docstring), so it gets `uicommon.BaseWindow`'s back-action handling
     and modal-stack registration like every other Rivulet screen.
-    `self.result` defaults False so backing out behaves exactly like
-    `xbmcgui.Dialog().yesno()`'s own cancel-is-declined contract."""
+    `self.result` defaults None (neither button picked): backing out is
+    falsy like `xbmcgui.Dialog().yesno()`'s cancel-is-declined, but a
+    caller that must tell "declined" from "dismissed" can."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.result = False
+        self.result = None
         self.heading = ''
         self.body = ''
         self.yeslabel = ''
@@ -492,7 +493,10 @@ class _ConfirmWindow(BaseWindow):
 def confirm(heading, body, yeslabel, nolabel):
     """Mirrors `xbmcgui.Dialog().yesno(heading, message, yeslabel=,
     nolabel=)`: True if the primary (right/focused) button was picked,
-    False for the secondary button OR backing out.
+    False for the secondary button, None for backing out (falsy, so a
+    plain `if not confirm(...)` still reads it as declined; the resume
+    prompt checks `is None` because Back must cancel playback there while
+    "Start from beginning" must not).
 
     The primary button's `[B]...[/B]` wrap is deliberate, not
     decorative: DarkConfirmDialog.xml's button controls can't make their

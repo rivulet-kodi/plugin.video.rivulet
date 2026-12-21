@@ -1365,7 +1365,7 @@ def test_resolve_asks_to_resume_before_the_dialog_and_prebuffer(kodi_stubs, monk
     order = []
     _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
     monkeypatch.setattr(player, '_ask_resume_point', lambda *a: order.append('resume') or (5000, 600000))
-    monkeypatch.setattr(player, '_record_now_playing', lambda *a: order.append(('record', a[-1])))
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: order.append(('record', a[4])))
 
     def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None, resume=None):
         order.append('prebuffer')
@@ -1711,7 +1711,7 @@ def test_resolve_with_a_resume_point_skips_the_prompt_and_threads_it_to_the_preb
     recorded = []
     seen = []
     accepted = []
-    monkeypatch.setattr(player, '_record_now_playing', lambda *a: recorded.append(a[-1]))
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: recorded.append(a[4]))
 
     def no_lookup(*_args):
         raise AssertionError('the stored progress was looked up although the caller chose the resume point')
@@ -1944,3 +1944,79 @@ def test_a_shutdown_during_the_stats_wait_stops_the_fill_before_any_read(kodi_st
     assert proceed is False
     assert script.iter_front_calls == []
     assert _claimed(player) is False
+
+
+# --- review fixes: url+infoHash, resume Back, malformed fields, fileIdx ----
+
+
+def test_a_url_stream_that_also_carries_an_info_hash_needs_no_engine(kodi_stubs, monkeypatch):
+    """`resolve_stream()` plays the url, so neither the server wait nor the
+    swarm pre-buffer may run: an engine that is down must not block it."""
+    player = kodi_stubs.player
+    env = kodi_stubs.env
+    script = _ServerScript(available=False, resolve_url='https://example.com/a.mp4').install(monkeypatch, player)
+
+    assert player.play_direct({'url': 'https://example.com/a.mp4', 'infoHash': INFO_HASH}, 'movie', 'tt1') is True
+
+    assert env.player_play_calls[0][0] == 'https://example.com/a.mp4'
+    assert script.is_available_calls == 0
+    assert script.create_engine_calls == [] and script.iter_front_calls == []
+
+
+def test_back_on_the_resume_prompt_cancels_playback_and_keeps_the_saved_position(kodi_stubs, monkeypatch):
+    """Back is not "Start from beginning": nothing plays and no now-playing
+    context (whose resume offset the service would then save from 0) is written."""
+    player = kodi_stubs.player
+    env = kodi_stubs.env
+    _ServerScript(resolve_url='https://example.com/a.mp4').install(monkeypatch, player)
+    recorded = []
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: recorded.append(a))
+
+    class _Store:
+        def get_progress(self, stype, sid, video_id):
+            return {'position_ms': 1_800_000, 'duration_ms': 3_600_000}
+
+    monkeypatch.setattr(player, 'get_store', lambda: _Store())
+    monkeypatch.setattr(player, 'confirm', lambda *a: None)
+    reported = []
+
+    assert player.play_direct(
+        {'url': 'https://example.com/a.mp4'}, 'movie', 'tt1', on_resume=reported.append,
+    ) is False
+
+    assert env.player_play_calls == []
+    assert recorded == [] and reported == []
+
+
+@pytest.mark.parametrize('stream', [
+    {'url': 'https://example.com/a.mp4', 'behaviorHints': 'nope'},
+    {'url': 'https://example.com/a.mp4', 'behaviorHints': ['x']},
+    {'url': 'https://example.com/a.mp4', 'behaviorHints': {'proxyHeaders': ['x']}},
+    {'url': 'https://example.com/a.mp4', 'behaviorHints': {'proxyHeaders': {'request': ['x']}}},
+    {'url': 'https://example.com/a.mp4', 'behaviorHints': {'filename': 7}, 'title': 5, 'name': ['n']},
+    {'url': 'https://example.com/a.m3u8', 'behaviorHints': {'rivuletDrm': {'type': 'w', 'license': 3}}},
+])
+def test_malformed_addon_stream_fields_do_not_stop_playback(kodi_stubs, monkeypatch, stream):
+    player = kodi_stubs.player
+    _ServerScript(resolve_url=stream['url']).install(monkeypatch, player)
+
+    assert player.play_direct(stream, 'movie', 'tt1') is True
+
+
+def test_a_string_file_idx_is_unknown_to_the_prebuffer_like_it_is_to_the_play_url(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    script = _ServerScript(resolve_url='http://server/x/-1').install(monkeypatch, player)
+    asked = []
+
+    def fake_await(server, stream, info_hash, url, dialog, monitor):
+        asked.append(True)
+        return player.UNKNOWN_FILE_IDX, url, True, None
+
+    monkeypatch.setattr(player, '_await_file_idx', fake_await)
+
+    proceed, _url, _name = player._prebuffer_torrent(
+        script.build_class()('http://server'), _torrent_stream(fileIdx='2'), 'http://server/x/-1',
+        player.RivuletProgress(), _NullMonitor(),
+    )
+
+    assert proceed is True and asked == [True]

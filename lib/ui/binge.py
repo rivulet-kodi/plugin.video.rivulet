@@ -88,12 +88,12 @@ def next_video(meta, current_video_id, now=None):
     return candidate
 
 
-#: ``YYYY-MM-DDTHH:MM:SS``, optional fraction, optional ``Z`` or ``+HH:MM``
+#: ``YYYY-MM-DD`` alone, or ``YYYY-MM-DDTHH:MM:SS``, optional fraction, optional ``Z`` or ``+HH:MM``
 #: / ``-HHMM`` offset. Hand-parsed because the 3.8 floor's `fromisoformat`
 #: takes neither ``Z`` nor a three-digit fraction with an offset, and
 #: `strptime` is avoided (see `lib.library`, "Parse dates without strptime").
 _RELEASED_RE = re.compile(
-    r'(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:(Z)|([+-])(\d{2}):?(\d{2}))?',
+    r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:(Z)|([+-])(\d{2}):?(\d{2}))?|$)',
 )
 
 
@@ -107,7 +107,9 @@ def _released_at(released):
     match = _RELEASED_RE.match(released.strip())
     if match is None:
         return None
-    year, month, day, hour, minute, second = (int(match.group(index)) for index in range(1, 7))
+    # A date alone (no time part) is midnight UTC: the episode is unaired
+    # until that day starts, not already out.
+    year, month, day, hour, minute, second = (int(match.group(index) or 0) for index in range(1, 7))
     try:
         moment = datetime.datetime(year, month, day, hour, minute, second, tzinfo=datetime.timezone.utc)
         if match.group(8):

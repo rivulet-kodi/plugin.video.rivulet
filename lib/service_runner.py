@@ -725,6 +725,33 @@ def should_push_now(last_pushed_at, now, final, interval=LIBRARY_PUSH_INTERVAL_S
 #: unrelated LATER video's resume seek or progress sample.
 MAX_STARTUP_AGE_SECONDS = 60
 
+#: A slow open (a 58 s AVI demuxer open was seen) can outlast
+#: `MAX_STARTUP_AGE_SECONDS`. A context that records the url it handed to
+#: Kodi (`play_url`) is then still accepted up to this age, but only while
+#: Kodi is playing that very file, so a leftover context of an abandoned
+#: attempt can never steer an unrelated video.
+MAX_MATCHED_STARTUP_AGE_SECONDS = 300
+
+
+def _url_without_headers(url):
+    """`url` minus a Kodi `|headers` suffix, which `getPlayingFile()` may or
+    may not echo back."""
+    return url.split("|", 1)[0] if isinstance(url, str) else None
+
+
+def is_context_expired(context, now, playing_file):
+    """Whether `context` must not be applied to the playback of
+    `playing_file` (what Kodi is playing; None when unknown): stale by
+    `is_context_stale()`, unless it is older than the plain limit but
+    names the file being played and is within the matched limit."""
+    started_at = context.get("started_at")
+    if not is_context_stale(started_at, now):
+        return False
+    play_url = _url_without_headers(context.get("play_url"))
+    if play_url is None or is_context_stale(started_at, now, MAX_MATCHED_STARTUP_AGE_SECONDS):
+        return True
+    return play_url != _url_without_headers(playing_file)
+
 
 def is_context_stale(started_at, now, max_age_seconds=MAX_STARTUP_AGE_SECONDS):
     """True if `started_at` (the ISO 8601 UTC string `library.iso8601_utc()`
@@ -830,12 +857,18 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             self._push_idle = threading.Event()
             self._push_idle.set()
 
+        def _playing_file(self):
+            try:
+                return self.getPlayingFile()
+            except Exception:  # noqa: BLE001 - nothing playing: no file to match against
+                return None
+
         def onAVStarted(self):
             context = store.get_now_playing()
             if context is None:
                 return
             now = datetime.datetime.now(datetime.timezone.utc)
-            if is_context_stale(context.get("started_at"), now):
+            if is_context_expired(context, now, self._playing_file()):
                 store.set_now_playing(None)
                 store.set_resume_offset_ms(None)
                 return
@@ -988,7 +1021,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 return
             if _context_key(context) != self._accepted_key:
                 now = datetime.datetime.now(datetime.timezone.utc)
-                if is_context_stale(context.get("started_at"), now):
+                if is_context_expired(context, now, self._playing_file()):
                     store.set_now_playing(None)
                     store.set_resume_offset_ms(None)
                 return

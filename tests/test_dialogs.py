@@ -402,12 +402,12 @@ def test_confirm_returns_false_when_the_secondary_button_is_clicked(load_dialogs
     assert result is False
 
 
-def test_confirm_returns_false_on_back_action(load_dialogs, monkeypatch):
+def test_confirm_returns_none_on_back_action(load_dialogs, monkeypatch):
     ctx = load_dialogs()
     d = ctx.dialogs
     monkeypatch.setattr(d._ConfirmWindow, 'doModal', _domodal_action(9))
     result = d.confirm('Resume playback?', 'Resume from 00:12:34?', 'Resume', 'Start from beginning')
-    assert result is False
+    assert result is None
 
 
 def test_confirm_bolds_the_primary_label_only(load_dialogs, monkeypatch):

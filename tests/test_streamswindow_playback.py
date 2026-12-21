@@ -2216,3 +2216,64 @@ def test_the_picker_records_the_resume_point_play_direct_accepted(load_streamswi
     answers.append(None)  # Start Over
     win.onClick(ctx.streamswindow.LIST)
     assert win.end_watcher.resume_ms == 0
+
+
+def _binge_filter_setup(ctx, monkeypatch, next_streams, start_details=None):
+    sw = ctx.streamswindow
+    ctx.env.addon.settings['binge_countdown'] = 1
+    ctx.env.addon.settings['playback_exclude_cam'] = 'true'
+    played_stream = {'name': 'Episode One', 'behaviorHints': {}, 'url': 'https://a.example/e1.mp4'}
+    _wire_series_addon(sw, {'s1e1': [played_stream], 's1e2': next_streams})
+    start_calls = []
+    played_info = streaminfo.parse_stream(played_stream, addon_name='Addon')
+    monkeypatch.setattr(
+        sw, 'StreamsWindow',
+        _OnceThenBackOutWindow.build(sw, (played_info, played_stream), start_calls, start_details),
+    )
+    play_direct_calls = []
+    monkeypatch.setattr(
+        ctx.player, 'play_direct',
+        lambda stream, stype, sid, item_meta=None, on_ready=None, video_id=None, on_resume=None: (
+            play_direct_calls.append(stream) or True
+        ),
+    )
+    ctx.env.player_is_playing = lambda n: n in (1, 3)
+    return sw, start_calls, play_direct_calls
+
+
+def test_binge_watch_never_auto_plays_a_stream_the_user_filtered_out(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    cam = {'name': 'Show S01E02 CAM', 'behaviorHints': {}, 'url': 'https://a.example/cam.mp4'}
+    good = {'name': 'Show S01E02 WEB-DL', 'behaviorHints': {}, 'url': 'https://a.example/good.mp4'}
+    sw, _starts, played = _binge_filter_setup(ctx, monkeypatch, [cam, good])
+
+    sw.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1')
+
+    assert played == [good]
+
+
+def test_binge_watch_stops_and_opens_the_picker_when_every_next_stream_is_filtered_out(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    cam = {'name': 'Show S01E02 CAM', 'behaviorHints': {}, 'url': 'https://a.example/cam.mp4'}
+    sw, starts, played = _binge_filter_setup(ctx, monkeypatch, [cam])
+
+    sw.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1')
+
+    assert played == []
+    assert starts == ['s1e1', 's1e1']  # the picker reopened instead of an auto-play
+
+
+def test_binge_watch_reopens_the_picker_with_the_unfiltered_list_of_the_auto_played_episode(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    cam = {'name': 'Show S01E02 CAM', 'behaviorHints': {}, 'url': 'https://a.example/cam.mp4'}
+    good = {'name': 'Show S01E02 WEB-DL', 'behaviorHints': {}, 'url': 'https://a.example/good.mp4'}
+    details = []
+    sw, _starts, _played = _binge_filter_setup(ctx, monkeypatch, [cam, good], details)
+
+    sw.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1')
+
+    assert details[1][3] == ['Show S01E02 CAM', 'Show S01E02 WEB-DL']  # the picker's own filter hides the CAM

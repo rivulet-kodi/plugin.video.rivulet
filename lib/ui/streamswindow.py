@@ -1887,7 +1887,17 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
                 return last_played
             sort_key = ADDON.getSetting('stream_sort') or 'quality'
             next_pairs = streaminfo.sort_streams(next_pairs, key=sort_key)
-            picked_info, picked_stream = pick_binge_stream(next_pairs, binge_group)
+            # The same filters the picker applies to what it shows: an
+            # auto-play must not pick what the user hid (an uncached torrent
+            # under "cached only", a CAM release, an oversized remux). With
+            # nothing left the chain stops and the picker opens, whose
+            # "hidden" status line says why.
+            # `next_pairs` stays the whole sorted list: it is what the picker
+            # reopens with for this episode.
+            playable_pairs = streaminfo.filter_streams(next_pairs, **_read_stream_filters())
+            if not playable_pairs:
+                return last_played
+            picked_info, picked_stream = pick_binge_stream(playable_pairs, binge_group)
 
             countdown = _binge_countdown(_binge_label(candidate), countdown_seconds)
             if countdown is None:
