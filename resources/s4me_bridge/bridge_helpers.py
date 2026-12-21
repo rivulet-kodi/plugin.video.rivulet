@@ -806,7 +806,7 @@ def cors_allow_origin(origin, allowed_origins=ALLOWED_ORIGINS):
 
 
 def collect_with_budget(
-    pool, tasks, budget, on_error=None, on_late_complete=None, late_timeout=60.0,
+    pool, tasks, budget, on_error=None, on_late_complete=None, late_timeout=60.0, on_done=None,
 ):
     """Run every zero-arg callable in `tasks` (a `{key: callable}`
     mapping) on `pool` (a `concurrent.futures.Executor` the CALLER
@@ -829,6 +829,10 @@ def collect_with_budget(
 
     `on_error(key, exc)`, if given, is called for a task whose callable
     raised -- the exception itself is always swallowed.
+    `on_done()`, if given, is called exactly once, from whichever thread
+    finishes the last task, when EVERY task has really finished -- even
+    ones the budget abandoned (the caller can then release whatever the
+    still-running work was holding).
     `on_late_complete(all_results)`, if given, is called from a background
     daemon thread once EVERY task has finished successfully, but only when
     the budget ran out first: it is not called when a task is still running
@@ -843,6 +847,19 @@ def collect_with_budget(
         return results, False
     futures = {pool.submit(fn): key for key, fn in tasks.items()}
     failed = []
+    if on_done is not None:
+        unfinished = [len(futures)]
+        unfinished_lock = threading.Lock()
+
+        def _one_finished(_future):
+            with unfinished_lock:
+                unfinished[0] -= 1
+                last = unfinished[0] == 0
+            if last:
+                on_done()
+
+        for future in futures:
+            future.add_done_callback(_one_finished)
 
     def _value_of(future):
         try:

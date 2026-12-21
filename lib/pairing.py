@@ -294,6 +294,12 @@ def respond(method, path, body, session, strings):
     return status, _result(strings, kind if kind in _MESSAGES else 'bad')
 
 
+#: Wall-clock limit for one whole connection. The per-read `timeout` below
+#: is reset by every byte, so a client dripping one byte at a time could
+#: otherwise hold one of the server's few connection slots indefinitely.
+CONNECTION_DEADLINE_SECONDS = 10.0
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     # Per socket read; short so a few stalled connections cannot hold all
@@ -352,6 +358,7 @@ class _Server(ThreadingHTTPServer):
         self.strings = strings
         self._connection_slots = threading.BoundedSemaphore(4)
         self._connections = set()
+        self._deadlines = {}
         self._connections_lock = threading.Lock()
         super().__init__(address, _Handler)
 
@@ -359,17 +366,31 @@ class _Server(ThreadingHTTPServer):
         if not self._connection_slots.acquire(blocking=False):
             self.shutdown_request(request)
             return
+        deadline = threading.Timer(CONNECTION_DEADLINE_SECONDS, self._expire_connection, (request,))
+        deadline.daemon = True
         with self._connections_lock:
             self._connections.add(request)
+            self._deadlines[request] = deadline
+        deadline.start()
         try:
             super().process_request(request, client_address)
         except BaseException:
             self._release_connection(request)
             raise
 
+    @staticmethod
+    def _expire_connection(request):
+        try:
+            request.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
     def _release_connection(self, request):
         with self._connections_lock:
             self._connections.discard(request)
+            deadline = self._deadlines.pop(request, None)
+        if deadline is not None:
+            deadline.cancel()
         self._connection_slots.release()
 
     def process_request_thread(self, request, client_address):

@@ -5,6 +5,7 @@
 `rivulet-iptv` builtin addon entry."""
 import io
 import json
+import types
 import urllib.error
 import urllib.request
 
@@ -392,3 +393,20 @@ def test_fetch_manifest_reads_a_bounded_body(monkeypatch):
     padded = json.dumps(MANIFEST).encode("utf-8") + b" " * (2 * iptv._MAX_MANIFEST_BYTES) + b"x"
     _serve(monkeypatch, padded)
     assert iptv.fetch_manifest(SERVER) == (MANIFEST, None)
+
+
+def test_fetch_manifest_bypasses_a_proxy_for_loopback_only(monkeypatch):
+    seen = []
+
+    def build_opener(*handlers):
+        seen.append(handlers)
+        return types.SimpleNamespace(open=lambda *a, **k: _Resp(json.dumps(MANIFEST).encode("utf-8")))
+
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
+    assert iptv.fetch_manifest(SERVER) == (MANIFEST, None)
+    assert [h.proxies for hs in seen for h in hs if isinstance(h, urllib.request.ProxyHandler)] == [{}]
+
+    seen.clear()
+    _serve(monkeypatch, json.dumps(MANIFEST).encode("utf-8"))
+    iptv.fetch_manifest("http://nas.lan:11470")
+    assert seen == []  # a remote engine still goes through urlopen's proxy handling

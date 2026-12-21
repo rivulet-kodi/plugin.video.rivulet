@@ -9,20 +9,6 @@ import pytest
 from lib import s4me
 
 
-@pytest.fixture(autouse=True)
-def _loopback_opener_uses_patched_urlopen(monkeypatch):
-    """The probes go through `build_opener(...).open`; tests fake the
-    network by patching `urllib.request.urlopen`, so route the opener's
-    `open` to whatever `urlopen` currently is."""
-    import types
-    import urllib.request
-
-    monkeypatch.setattr(
-        urllib.request, "build_opener",
-        lambda *handlers: types.SimpleNamespace(open=lambda *a, **k: urllib.request.urlopen(*a, **k)),
-    )
-
-
 class _FakeStore:
     """Minimal in-memory stand-in for lib.store.Store's builtin-addon
     methods -- records every call so tests can assert exactly what
@@ -737,6 +723,6 @@ def test_loopback_probes_bypass_a_configured_proxy(monkeypatch):
     monkeypatch.setattr(urllib.request, "build_opener", _build_opener)
     monkeypatch.setenv("http_proxy", "http://proxy.invalid:3128")
 
-    s4me._loopback_opener()
+    s4me.loopback_opener()
 
     assert [h.proxies for h in seen if isinstance(h, urllib.request.ProxyHandler)] == [{}]

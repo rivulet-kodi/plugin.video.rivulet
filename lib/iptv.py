@@ -57,6 +57,7 @@ _OFFLINE = "offline"
 
 # Why `fetch_manifest()` returned no manifest (log text, `_UNREACHABLE` aside).
 _UNREACHABLE = "unreachable"
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 #: The manifest is a few hundred bytes; bound what a wrong `server_url` can make us read.
 _MAX_MANIFEST_BYTES = 1 << 20
 
@@ -147,6 +148,7 @@ def fetch_manifest(server_url, timeout=PROBE_TIMEOUT_SECONDS):
     import http.client
     import json
     import urllib.error
+    import urllib.parse
     import urllib.request
 
     try:
@@ -156,7 +158,13 @@ def fetch_manifest(server_url, timeout=PROBE_TIMEOUT_SECONDS):
         # server_url is free text: urllib would also open file:// and ftp://.
         if request.type not in ("http", "https"):
             return None, _UNREACHABLE
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        if urllib.parse.urlsplit(request.full_url).hostname in _LOOPBACK_HOSTS:
+            # A configured proxy cannot reach this machine's own loopback.
+            from lib import s4me
+            open_url = s4me.loopback_opener().open
+        else:
+            open_url = urllib.request.urlopen
+        with open_url(request, timeout=timeout) as response:
             body = response.read(_MAX_MANIFEST_BYTES)
     except urllib.error.HTTPError as exc:
         # Close the response HTTPError carries: leaking its socket raises

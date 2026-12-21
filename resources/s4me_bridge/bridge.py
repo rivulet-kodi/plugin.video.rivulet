@@ -140,8 +140,13 @@ _CACHE_TTL_SECONDS = 30 * 60
 #: retry burst, short enough that the missing channels get another try.
 _PARTIAL_CACHE_TTL_SECONDS = 60
 #: At most this many uncached fan-outs run at once; each holds up to
-#: `_MAX_CHANNEL_WORKERS` threads on a low-power box.
+#: `_MAX_CHANNEL_WORKERS` threads on a low-power box. A slot is held until
+#: the fan-out's threads have really finished, not just until the request
+#: budget gave up on them.
 _MAX_CONCURRENT_FAN_OUTS = 3
+#: How long a request waits for a free fan-out slot before answering
+#: "no streams" uncached (the request budget only starts once it has one).
+_SLOT_WAIT_SECONDS = 3.0
 
 #: A channel whose pipeline raises `_CHANNEL_FAILURE_THRESHOLD` times in
 #: a row is skipped for `_CHANNEL_COOLDOWN_SECONDS` -- see
@@ -693,7 +698,6 @@ def _streams_for_channel(channel_id, imdb_id, title, year, tmdb_id, season, epis
     cached = _MATCH_CACHE.get(cache_key)
     if cached is not None:
         matched, episodes = cached
-        searched_something = True
     else:
         results = _search_channel(channel_id, title, content_type)
         if results is None:
@@ -705,9 +709,6 @@ def _streams_for_channel(channel_id, imdb_id, title, year, tmdb_id, season, epis
                 matched = candidate
                 break
         episodes = None
-        # An empty search is indistinguishable from a channel that
-        # swallowed its own HTTP error and returned nothing.
-        searched_something = bool(results)
 
     wants_episode = matched is not None and season is not None and episode is not None
     # `episodes` is empty on a hit cached by a request that named no
@@ -718,9 +719,13 @@ def _streams_for_channel(channel_id, imdb_id, title, year, tmdb_id, season, epis
         if episodes is None:
             raise _ChannelStageFailed("channel %s episodios() raised" % channel_id)
         fetched_episodes = True
-    cacheable = searched_something and (not wants_episode or episodes)
-    if cacheable and (cached is None or fetched_episodes):
-        _MATCH_CACHE.set(cache_key, (matched, episodes))
+    if (not wants_episode or episodes) and (cached is None or fetched_episodes):
+        # "Not found" is cached only briefly: an empty search is also what
+        # a channel that swallowed its own HTTP error returns.
+        _MATCH_CACHE.set(
+            cache_key, (matched, episodes),
+            ttl_seconds=None if matched is not None else _PARTIAL_CACHE_TTL_SECONDS,
+        )
 
     if matched is None:
         return []
@@ -806,106 +811,132 @@ def _handle_stream_request(state, content_type_param, id_param):
     if cached is not None:
         return {"streams": cached}
 
-    budget = bh.Budget(_REQUEST_BUDGET_SECONDS)
     # Identical requests (a Rivulet retry, Stremio prefetch) wait for the
-    # first one and are then served from the cache it filled, instead of
-    # each repeating the whole TMDB lookup and scraper fan-out.
-    with _STREAM_FLIGHTS.hold(cache_key, timeout=budget.remaining()) as first:
+    # first one and are then served from the cache it filled (an empty
+    # answer is cached briefly too), instead of each repeating the whole
+    # TMDB lookup and scraper fan-out.
+    with _STREAM_FLIGHTS.hold(cache_key, timeout=_REQUEST_BUDGET_SECONDS) as first:
         if not first:
             return {"streams": []}
         cached = state.cache.get(cache_key)
         if cached is not None:
             return {"streams": cached}
-        if not _FAN_OUT_SLOTS.acquire(timeout=max(budget.remaining(), 0.0)):
+        if not _FAN_OUT_SLOTS.acquire(timeout=_SLOT_WAIT_SECONDS):
             return {"streams": []}
-        try:
-            return _fan_out(
-                state, content_type_param, id_param, parsed, channels, cache_key, budget,
-            )
-        finally:
-            _FAN_OUT_SLOTS.release()
+        return _fan_out(state, content_type_param, id_param, parsed, channels, cache_key)
 
 
-def _fan_out(state, content_type_param, id_param, parsed, channels, cache_key, budget):
+def _fan_out(state, content_type_param, id_param, parsed, channels, cache_key):
+    """Runs with a `_FAN_OUT_SLOTS` slot already acquired and releases it:
+    when the last channel task finishes, or right away if none was started."""
     imdb_id, season, episode = parsed
-    search_type = "tv" if content_type_param == "series" else "movie"
-    resolved = _resolve_title(imdb_id, search_type)
-    if resolved is None:
-        return {"streams": []}
-    title, year, tmdb_id = resolved
+    slots = _FAN_OUT_SLOTS
+    released = threading.Lock()
 
-    streams = []
-    timed_out = False
-    errored = False
-    # A channel currently serving its `bh.ChannelBackoff` cooldown is
-    # skipped outright -- not even submitted to the pool -- so a
-    # persistently broken channel costs this request nothing beyond one
-    # dict lookup, instead of a full worker slot and I/O timeout.
-    available_channels = tuple(c for c in channels if _CHANNEL_BACKOFF.is_available(c))
-    # A result missing a channel (backoff) is partial however it finished.
-    skipped_channels = len(available_channels) < len(channels)
+    def _release_slot():
+        # Idempotent: both the last task's callback and the error path
+        # below may call it.
+        if released.acquire(blocking=False):
+            slots.release()
 
-    def _on_error(channel_id, exc):
-        nonlocal errored
-        errored = True
-        _log_channel_error(channel_id, exc)
+    handed_over = False
+    try:
+        # The budget starts here, after the wait for a slot.
+        budget = bh.Budget(_REQUEST_BUDGET_SECONDS)
+        search_type = "tv" if content_type_param == "series" else "movie"
+        resolved = _resolve_title(imdb_id, search_type)
+        if resolved is None:
+            state.cache.set(cache_key, [], ttl_seconds=_PARTIAL_CACHE_TTL_SECONDS)
+            return {"streams": []}
+        title, year, tmdb_id = resolved
 
-    if available_channels:
-        pool = ThreadPoolExecutor(max_workers=min(_MAX_CHANNEL_WORKERS, len(available_channels)))
-        tasks = {
-            channel_id: partial(
-                _channel_task, channel_id, imdb_id, title, year, tmdb_id,
-                season, episode, content_type_param,
+        streams = []
+        timed_out = False
+        errored = False
+        # A channel currently serving its `bh.ChannelBackoff` cooldown is
+        # skipped outright -- not even submitted to the pool -- so a
+        # persistently broken channel costs this request nothing beyond
+        # one dict lookup, instead of a full worker slot and I/O timeout.
+        available_channels = tuple(c for c in channels if _CHANNEL_BACKOFF.is_available(c))
+        # A result missing a channel (backoff) is partial however it finished.
+        skipped_channels = len(available_channels) < len(channels)
+        # Serializes the request's own (possibly partial) cache write with
+        # the late completion's, so the partial one never overwrites it.
+        write_lock = threading.Lock()
+        late_written = False
+
+        def _on_error(channel_id, exc):
+            nonlocal errored
+            errored = True
+            _log_channel_error(channel_id, exc)
+
+        if available_channels:
+            pool = ThreadPoolExecutor(
+                max_workers=min(_MAX_CHANNEL_WORKERS, len(available_channels)),
             )
-            for channel_id in available_channels
-        }
-        try:
-            def _cache_late(all_streams):
-                # The fan-out outlived the request budget; once every
-                # channel has finished without error, cache the complete
-                # answer so the next request for this title is served
-                # instantly.
-                if not all_streams:
-                    return
-                state.cache.set(
-                    cache_key, all_streams,
-                    ttl_seconds=_PARTIAL_CACHE_TTL_SECONDS if skipped_channels else None,
+            tasks = {
+                channel_id: partial(
+                    _channel_task, channel_id, imdb_id, title, year, tmdb_id,
+                    season, episode, content_type_param,
                 )
+                for channel_id in available_channels
+            }
+            try:
+                def _cache_late(all_streams):
+                    # The fan-out outlived the request budget; once every
+                    # channel has finished without error, cache the
+                    # complete answer so the next request for this title
+                    # is served instantly.
+                    nonlocal late_written
+                    if not all_streams:
+                        return
+                    with write_lock:
+                        state.cache.set(
+                            cache_key, all_streams,
+                            ttl_seconds=_PARTIAL_CACHE_TTL_SECONDS if skipped_channels else None,
+                        )
+                        late_written = True
+                    _log(
+                        "late fan-out finished for %s, cached %d result(s)"
+                        % (id_param, len(all_streams)),
+                    )
+
+                streams, timed_out = bh.collect_with_budget(
+                    pool, tasks, budget,
+                    on_error=_on_error,
+                    on_late_complete=_cache_late,
+                    late_timeout=_LATE_COMPLETION_SECONDS,
+                    on_done=_release_slot,
+                )
+                handed_over = True
+            finally:
+                # Python 3.8 has no shutdown(cancel_futures=True) --
+                # waiting here for a straggler would defeat the whole
+                # point of the budget above. A left-over worker keeps
+                # running in the background (bounded by
+                # _CHANNEL_IO_TIMEOUT_SECONDS, see main()), holds its
+                # fan-out slot until it finishes, and is then discarded.
+                pool.shutdown(wait=False)
+            if timed_out:
                 _log(
-                    "late fan-out finished for %s, cached %d result(s)"
-                    % (id_param, len(all_streams)),
+                    "channel fan-out exceeded the %.1fs request budget, "
+                    "returning %d partial result(s)" % (_REQUEST_BUDGET_SECONDS, len(streams))
                 )
 
-            streams, timed_out = bh.collect_with_budget(
-                pool, tasks, budget,
-                on_error=_on_error,
-                on_late_complete=_cache_late,
-                late_timeout=_LATE_COMPLETION_SECONDS,
-            )
-        finally:
-            # Python 3.8 has no shutdown(cancel_futures=True) -- waiting
-            # here for a straggler would defeat the whole point of the
-            # budget above. A left-over worker keeps running in the
-            # background (bounded by _CHANNEL_IO_TIMEOUT_SECONDS, see
-            # main()) and is simply discarded once it finishes.
-            pool.shutdown(wait=False)
-        if timed_out:
-            _log(
-                "channel fan-out exceeded the %.1fs request budget, returning %d partial result(s)"
-                % (_REQUEST_BUDGET_SECONDS, len(streams))
-            )
-
-    # Never cache "no streams": it is equally what a network blip, a
-    # swallowed channel error or a slow channel produces, and would hide
-    # the title for the full TTL. A result that may be missing channels
-    # (timeout, error, backoff) is cached only briefly; _cache_late()
-    # replaces a timed-out one with the complete answer.
-    if streams:
-        complete = not (timed_out or errored or skipped_channels)
-        state.cache.set(
-            cache_key, streams, ttl_seconds=None if complete else _PARTIAL_CACHE_TTL_SECONDS,
-        )
-    return {"streams": streams}
+        # An empty answer is cached too, but briefly: it is equally what a
+        # network blip, a swallowed channel error or a slow channel
+        # produces. So is any result that may be missing channels
+        # (timeout, error, backoff); _cache_late() replaces a timed-out
+        # one with the complete answer.
+        complete = bool(streams) and not (timed_out or errored or skipped_channels)
+        with write_lock:
+            if not late_written:
+                ttl = None if complete else _PARTIAL_CACHE_TTL_SECONDS
+                state.cache.set(cache_key, streams, ttl_seconds=ttl)
+        return {"streams": streams}
+    finally:
+        if not handed_over:
+            _release_slot()
 
 
 def _make_handler(state):

@@ -1928,13 +1928,19 @@ def test_complete_result_is_cached_for_the_full_ttl(monkeypatch):
     assert state.cache.ttls[_stream_state_key(("a", "b"))] is None
 
 
-def test_empty_result_is_not_cached(monkeypatch):
-    """"No streams" is also what a network blip produces; caching it hid
-    the title for 30 minutes."""
-    _patch_fan_out(monkeypatch, lambda channel_id, *a, **k: [])
+def test_empty_result_is_cached_only_briefly(monkeypatch):
+    """"No streams" is also what a network blip produces; caching it for
+    the full TTL hid the title for 30 minutes, not caching it at all let
+    retries repeat the whole fan-out."""
+    calls = []
+    _patch_fan_out(monkeypatch, lambda channel_id, *a, **k: calls.append(channel_id) or [])
     state = _FakeState(("a", "b"))
     assert bridge._handle_stream_request(state, "movie", "tt1234567") == {"streams": []}
-    assert state.cache.get(_stream_state_key(("a", "b"))) is None
+    key = _stream_state_key(("a", "b"))
+    assert state.cache.get(key) == []
+    assert state.cache.ttls[key] == bridge._PARTIAL_CACHE_TTL_SECONDS
+    bridge._handle_stream_request(state, "movie", "tt1234567")
+    assert sorted(calls) == ["a", "b"]  # the second request was a cache hit
 
 
 def test_result_with_a_failed_channel_is_cached_only_briefly(monkeypatch):
@@ -2033,15 +2039,20 @@ def test_single_flight_forgets_idle_keys():
 # --- review fixes: match cache ------------------------------------------------
 
 
-def test_empty_search_is_not_cached_as_not_found(monkeypatch):
+def test_not_found_is_cached_only_briefly(monkeypatch):
     """A channel that swallowed its own HTTP error returns []; that must
-    not pin "not found" for the TTL."""
-    monkeypatch.setattr(bridge, "_MATCH_CACHE", bh.TTLCache(1800))
+    not pin "not found" for the full TTL, but a brief negative cache
+    spares it a repeated search."""
+    clock = [0.0]
+    monkeypatch.setattr(bridge, "_MATCH_CACHE", bh.TTLCache(1800, clock=lambda: clock[0]))
     results = [[], [_MatchItem({"tmdb_id": "603", "title": "The Matrix", "year": "1999"})]]
     _install_fake_channel_module(
         monkeypatch, "flaky", search_fn=lambda item, title: results.pop(0), findvideos_fn=lambda item: [],
     )
     bridge._streams_for_channel("flaky", "tt1", "The Matrix", "1999", "603", None, None, "movie")
+    bridge._streams_for_channel("flaky", "tt1", "The Matrix", "1999", "603", None, None, "movie")
+    assert len(results) == 1  # still within the brief negative cache
+    clock[0] = bridge._PARTIAL_CACHE_TTL_SECONDS + 1
     bridge._streams_for_channel("flaky", "tt1", "The Matrix", "1999", "603", None, None, "movie")
     assert results == []
 
@@ -2091,3 +2102,124 @@ def test_install_s4me_path_puts_the_root_ahead_of_its_lib(monkeypatch):
     monkeypatch.setattr(sys, "path", ["/other"])
     bridge._install_s4me_path("/s4me")
     assert sys.path[:2] == ["/s4me", "/s4me/lib"]
+
+
+# --- review fixes: fan-out slots, leader/waiter, late vs partial write -------
+
+
+def test_fan_out_slot_is_held_until_the_abandoned_work_finishes(monkeypatch):
+    """A request that gave up on a slow channel must not free its slot
+    while that channel's threads still run, or slow titles could stack
+    unbounded threads past the cap."""
+    monkeypatch.setattr(bridge, "_REQUEST_BUDGET_SECONDS", 0.1)
+    monkeypatch.setattr(bridge, "_SLOT_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(bridge, "_FAN_OUT_SLOTS", threading.BoundedSemaphore(1))
+    release = threading.Event()
+    calls = []
+
+    def _fake(channel_id, imdb_id, *a, **k):
+        calls.append(imdb_id)
+        release.wait(5)
+        return [{"url": imdb_id}]
+
+    _patch_fan_out(monkeypatch, _fake)
+    state = _FakeState(("slow",))
+
+    first = bridge._handle_stream_request(state, "movie", "tt1111111")
+    assert first == {"streams": []}  # budget expired, straggler still running
+    starved = bridge._handle_stream_request(state, "movie", "tt2222222")
+    assert starved == {"streams": []}
+    assert calls == ["tt1111111"]  # the second title never started
+    assert state.cache.get(("movie", "tt2222222", None, None, ("slow",))) is None
+
+    release.set()
+    for _ in range(100):
+        if bridge._FAN_OUT_SLOTS.acquire(blocking=False):
+            bridge._FAN_OUT_SLOTS.release()
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail("slot was never released")
+    monkeypatch.setattr(bridge, "_REQUEST_BUDGET_SECONDS", 5.0)
+    assert bridge._handle_stream_request(state, "movie", "tt2222222") == {"streams": [{"url": "tt2222222"}]}
+
+
+def test_budget_starts_after_the_slot_is_acquired(monkeypatch):
+    monkeypatch.setattr(bridge, "_REQUEST_BUDGET_SECONDS", 0.5)
+    monkeypatch.setattr(bridge, "_SLOT_WAIT_SECONDS", 5.0)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(bridge, "_FAN_OUT_SLOTS", slots)
+    slots.acquire()
+    threading.Timer(0.4, slots.release).start()
+    _patch_fan_out(monkeypatch, lambda channel_id, *a, **k: time.sleep(0.3) or [{"url": "x"}])
+    state = _FakeState(("a",))
+    # 0.4 s waiting + 0.3 s work exceeds a 0.5 s budget counted from arrival.
+    assert bridge._handle_stream_request(state, "movie", "tt1234567") == {"streams": [{"url": "x"}]}
+
+
+def test_waiter_gets_the_leaders_empty_answer_without_its_own_fan_out(monkeypatch):
+    calls = []
+    release = threading.Event()
+
+    def _fake(channel_id, *a, **k):
+        calls.append(channel_id)
+        release.wait(5)
+        return []
+
+    _patch_fan_out(monkeypatch, _fake)
+    state = _FakeState(("a",))
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(bridge._handle_stream_request(state, "movie", "tt1234567")))
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.2)
+    release.set()
+    for thread in threads:
+        thread.join(5)
+    assert calls == ["a"]
+    assert results == [{"streams": []}] * 2
+
+
+def test_partial_write_does_not_overwrite_the_late_complete_result(monkeypatch):
+    """The late completion can land between the budget expiring and the
+    request thread writing its own partial answer."""
+    monkeypatch.setattr(bridge, "_REQUEST_BUDGET_SECONDS", 0.1)
+    real_collect = bridge.bh.collect_with_budget
+
+    def _collect(pool, tasks, budget, **kwargs):
+        streams, timed_out = real_collect(pool, tasks, budget, **kwargs)
+        for _ in range(100):  # let the late callback win the race
+            if state.cache.get(key):
+                break
+            time.sleep(0.02)
+        return streams, timed_out
+
+    def _fake(channel_id, *a, **k):
+        if channel_id == "slow":
+            time.sleep(0.2)
+        return [{"url": channel_id}]
+
+    _patch_fan_out(monkeypatch, _fake)
+    monkeypatch.setattr(bridge.bh, "collect_with_budget", _collect)
+    state = _FakeState(("fast", "slow"))
+    key = _stream_state_key(("fast", "slow"))
+    bridge._handle_stream_request(state, "movie", "tt1234567")
+    assert len(state.cache.get(key)) == 2
+    assert state.cache.ttls[key] is None
+
+
+def test_collect_with_budget_on_done_fires_once_after_abandoned_work_finishes():
+    release = threading.Event()
+    done = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bh.collect_with_budget(
+            pool, {"a": lambda: [1], "b": lambda: release.wait(5) and [2]}, bh.Budget(0.05),
+            on_done=lambda: done.append(1),
+        )
+        assert done == []
+        release.set()
+    time.sleep(0.1)
+    assert done == [1]

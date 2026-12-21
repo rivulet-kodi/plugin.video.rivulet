@@ -188,7 +188,7 @@ def probe_manifest_version(port, timeout=PROBE_TIMEOUT_SECONDS):
     import urllib.request
 
     try:
-        with _loopback_opener().open(manifest_url(port), timeout=timeout) as response:
+        with loopback_opener().open(manifest_url(port), timeout=timeout) as response:
             body = response.read()
     except urllib.error.HTTPError as exc:
         try:
@@ -208,8 +208,8 @@ def probe_manifest_version(port, timeout=PROBE_TIMEOUT_SECONDS):
     return version if isinstance(version, str) else ""
 
 
-def _loopback_opener():
-    """An opener that ignores `http_proxy`: urllib's default one would send
+def loopback_opener():
+    """An opener (shared with `lib.iptv`) that ignores `http_proxy`: urllib's default one would send
     these loopback probes through a configured proxy, which cannot reach
     this machine's own 127.0.0.1, so a healthy bridge would look absent."""
     import urllib.request
@@ -244,7 +244,7 @@ def shutdown_bridge(port, timeout=PROBE_TIMEOUT_SECONDS):
         shutdown_url(port), data=b"", method="POST", headers={SHUTDOWN_HEADER: "1"},
     )
     try:
-        with _loopback_opener().open(request, timeout=timeout):
+        with loopback_opener().open(request, timeout=timeout):
             pass
     except urllib.error.HTTPError as exc:
         _close_quietly(exc)
