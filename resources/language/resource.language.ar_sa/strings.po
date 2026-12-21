@@ -1623,3 +1623,23 @@ msgstr "توقف التشغيل عند %s، جارٍ التخزين المؤقت
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "لا يمكن لهذا الملف الشخصي تغيير الإضافات في الحساب"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "مشغّلي يفك ترميز Dolby Vision FEL"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7: within each resolution when sorting by quality, overall when sorting by size or seeders. No effect with \"Do not sort\". Turn on only if your player and display decode the FEL layer."
+msgstr "يضع مصادر Dolby Vision FEL أولاً ثم P7: ضمن كل دقة عند الترتيب حسب الجودة، وعلى مستوى القائمة كلها عند الترتيب حسب الحجم أو المصدّرين. لا تأثير مع «بدون ترتيب». فعّله فقط إذا كان مشغّلك وشاشتك يفكّان ترميز طبقة FEL."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "مصادر Dolby Vision FEL فقط"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "يُظهر المصادر التي يذكر اسمها FEL فقط. إن لم يوجد أي منها تُعرض كل المصادر مع تنبيه."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "مصادر Dolby Vision FEL/P7 المخفية بسبب حد الحجم: %d"

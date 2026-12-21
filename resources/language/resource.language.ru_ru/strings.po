@@ -1623,3 +1623,23 @@ msgstr "Воспроизведение остановилось на %s, идё�
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "Этот профиль не может изменять дополнения аккаунта"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "Мой плеер декодирует Dolby Vision FEL"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7: within each resolution when sorting by quality, overall when sorting by size or seeders. No effect with \"Do not sort\". Turn on only if your player and display decode the FEL layer."
+msgstr "Ставит источники Dolby Vision FEL первыми, затем P7: в пределах каждого разрешения при сортировке по качеству, по всему списку при сортировке по размеру или сидам. Не действует при «Не сортировать». Включайте, только если плеер и экран декодируют слой FEL."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Только источники Dolby Vision FEL"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "Показывает только источники, в названии которых указан FEL. Если таких нет, показываются все источники с уведомлением."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "Источников Dolby Vision FEL/P7 скрыто ограничением размера: %d"

@@ -14,7 +14,7 @@ from tests.fuzz_strategies import any_text, hostile_json, json_values, streams, 
 _INFO_KEYS = {
     'addon', 'title', 'resolution', 'source', 'codec', 'hdr', 'size_bytes', 'size_text', 'seeders',
     'is_torrent', 'filename', 'binge_group', 'raw', 'audio', 'channels', 'languages', 'bitrate',
-    'group', 'tracker', 'service', 'cached', 'release', 'label',
+    'group', 'tracker', 'service', 'cached', 'release', 'dv_profile', 'label',
 }
 _LABEL_MARKUP = re.compile(r'\[/?(?:B|I|COLOR[^\]]*|CR|UPPERCASE|LOWERCASE|CAPITALIZE|LIGHT|TABS)\]', re.I)
 
@@ -101,6 +101,65 @@ def test_sort_streams_is_a_stable_permutation(pairs, key):
     else:
         tiers = [streaminfo._RESOLUTION_TIER[pair[0]['resolution']] for pair in ordered]
         assert tiers == sorted(tiers, reverse=True)
+
+
+def _reference_sort(pairs, key, prefer):
+    """The documented order, spelled out independently of `sort_streams()`."""
+    tier = streaminfo._RESOLUTION_TIER
+
+    def desc(value):
+        return (value is None, -(value or 0))
+
+    def rank(info):
+        return -streaminfo.dv_rank(info) if prefer else 0
+
+    if key == 'size':
+        return sorted(pairs, key=lambda p: (rank(p[0]), desc(p[0]['size_bytes'])))
+    if key == 'seeders':
+        return sorted(pairs, key=lambda p: (rank(p[0]), desc(p[0]['seeders'])))
+    return sorted(pairs, key=lambda p: (
+        -tier[p[0]['resolution']], rank(p[0]), desc(p[0]['seeders']), desc(p[0]['size_bytes']),
+    ))
+
+
+@given(st.lists(st.tuples(_infos, st.none()), max_size=8),
+       st.sampled_from(['quality', 'size', 'seeders']), st.booleans(), st.randoms())
+def test_sort_streams_dv_preference_is_a_total_consistent_order(pairs, key, prefer, rnd):
+    ordered = streaminfo.sort_streams(pairs, key=key, prefer_dv_fel=prefer)
+    assert [id(p) for p in ordered] == [id(p) for p in _reference_sort(pairs, key, prefer)]
+    # Total and input-order independent: a shuffled input orders the same
+    # infos the same way (ties differ only between indistinguishable keys).
+    shuffled = list(pairs)
+    rnd.shuffle(shuffled)
+    again = streaminfo.sort_streams(shuffled, key=key, prefer_dv_fel=prefer)
+    assert [_sort_signature(p, key, prefer) for p in again] == [_sort_signature(p, key, prefer) for p in ordered]
+    # Idempotent: sorting a sorted list moves nothing.
+    assert streaminfo.sort_streams(ordered, key=key, prefer_dv_fel=prefer) == ordered
+    if prefer:
+        assert [streaminfo.dv_rank(p[0]) for p in ordered if key != 'quality'] == sorted(
+            [streaminfo.dv_rank(p[0]) for p in ordered if key != 'quality'], reverse=True)
+    else:
+        assert ordered == streaminfo.sort_streams(pairs, key=key)
+
+
+def _sort_signature(pair, key, prefer):
+    info = pair[0]
+    return (
+        streaminfo._RESOLUTION_TIER[info['resolution']] if key == 'quality' else 0,
+        streaminfo.dv_rank(info) if prefer else 0,
+        info['seeders'] if key != 'size' else None,
+        info['size_bytes'] if key != 'seeders' else None,
+    )
+
+
+@given(hostile_json(streams), st.text(alphabet='abcdeDVFELP78 .+-', max_size=40))
+def test_parse_stream_dv_profile_is_one_of_the_known_tags_and_needs_a_dv_hint(stream, suffix):
+    info = streaminfo.parse_stream(stream, '')
+    assert info['dv_profile'] in ('',) + streaminfo.DV_PROFILE_ORDER
+    if info['dv_profile']:
+        assert 'DV' in info['hdr']
+    if info['dv_profile'] == 'FEL':
+        assert re.search(r'\bfel\b|bl\+el\+rpu', info['raw'], re.I)
 
 
 @given(

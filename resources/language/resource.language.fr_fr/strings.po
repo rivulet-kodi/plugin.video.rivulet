@@ -1623,3 +1623,23 @@ msgstr "Lecture bloquée à %s, mise en mémoire tampon en cours"
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "Ce profil ne peut pas modifier les modules du compte"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "Mon lecteur décode le Dolby Vision FEL"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7: within each resolution when sorting by quality, overall when sorting by size or seeders. No effect with \"Do not sort\". Turn on only if your player and display decode the FEL layer."
+msgstr "Place d'abord les sources Dolby Vision FEL, puis P7 : dans chaque résolution avec le tri par qualité, sur toute la liste avec le tri par taille ou par seeders. Sans effet avec « Ne pas trier ». À activer seulement si votre lecteur et votre écran décodent la couche FEL."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Uniquement les sources Dolby Vision FEL"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "N'affiche que les sources dont le nom indique FEL. S'il n'y en a aucune, toutes les sources sont affichées avec un avertissement."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "Sources Dolby Vision FEL/P7 masquées par la limite de taille : %d"

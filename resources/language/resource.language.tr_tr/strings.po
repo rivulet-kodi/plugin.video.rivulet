@@ -1366,7 +1366,7 @@ msgstr "Kodi her başladığında Kodi ana ekranı yerine Rivulet'i açar."
 
 msgctxt "#30574"
 msgid "Order of the source list: best quality first, largest file first, most seeders first, or \"Do not sort\" to keep the order the addons returned - useful when an aggregator addon already ranks them for you."
-msgstr "Kaynak listesinin sırası: önce en iyi kalite, önce en büyük dosya, önce en çok seeder veya eklentilerin döndürdüğü sırayı korumak için \"Sıralama\" - bir toplayıcı eklenti bunları sizin için zaten sıraladığında kullanışlıdır."
+msgstr "Kaynak listesinin sırası: önce en iyi kalite, önce en büyük dosya, önce en çok seeder veya eklentilerin döndürdüğü sırayı korumak için \"Sıralama yapma\" - bir toplayıcı eklenti bunları sizin için zaten sıraladığında kullanışlıdır."
 
 msgctxt "#30575"
 msgid "Hides sources below this resolution. Sources whose resolution is unknown stay in the list."
@@ -1623,3 +1623,23 @@ msgstr "Oynatma %s konumunda takıldı, yeniden arabelleğe alınıyor"
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "Bu profil hesap eklentilerini değiştiremez"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "Oynatıcım Dolby Vision FEL çözer"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7: within each resolution when sorting by quality, overall when sorting by size or seeders. No effect with \"Do not sort\". Turn on only if your player and display decode the FEL layer."
+msgstr "Önce Dolby Vision FEL, sonra P7 kaynaklarını sıralar: kaliteye göre sıralamada her çözünürlük içinde, boyuta veya seeder sayısına göre sıralamada tüm listede. \"Sıralama yapma\" seçeneğinde etkisizdir. Yalnızca oynatıcınız ve ekranınız FEL katmanını çözüyorsa açın."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Yalnızca Dolby Vision FEL kaynakları"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "Yalnızca adında FEL yazan kaynakları gösterir. Hiç yoksa tüm kaynaklar bir uyarıyla gösterilir."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "Boyut sınırıyla gizlenen Dolby Vision FEL/P7 kaynakları: %d"

@@ -169,6 +169,19 @@
                     <default>false</default>
                     <control type="toggle"/>
                 </setting>
+                <setting id="playback_dv_fel" type="boolean" label="30676" help="30677">
+                    <level>0</level>
+                    <default>false</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="playback_dv_fel_only" type="boolean" label="30678" help="30679">
+                    <level>0</level>
+                    <default>false</default>
+                    <dependencies>
+                        <dependency type="enable" setting="playback_dv_fel">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
             </group>
             <group id="2" label="30559">
                 <setting id="resume_ask" type="boolean" label="30171" help="30579">

@@ -175,6 +175,11 @@ _MIN_QUALITY_SETTING = 'playback_min_quality'
 _MAX_SIZE_GB_SETTING = 'playback_max_size_gb'
 _EXCLUDE_CAM_SETTING = 'playback_exclude_cam'
 _CACHED_ONLY_SETTING = 'playback_cached_only'
+#: "My player decodes Dolby Vision FEL" (ranks FEL > P7 > ... first) and its
+#: dependent "Only Dolby Vision FEL streams" (a `filter_streams()` axis).
+#: Read like the filters above: fresh, never cached on a window.
+_DV_FEL_SETTING = 'playback_dv_fel'
+_DV_FEL_ONLY_SETTING = 'playback_dv_fel_only'
 
 #: `playback_min_quality`'s select values -> `streaminfo.filter_streams()`'s
 #: `min_height`. 'any' (and anything unrecognised, e.g. a stale value
@@ -188,6 +193,8 @@ _MIN_QUALITY_HEIGHTS = {'480p': 480, '720p': 720, '1080p': 1080, '2160p': 2160}
 #: counts above.
 _HIDDEN_STRING_ID = 30262
 _FILTERS_MATCHED_NOTHING_STRING_ID = 30264
+#: "Dolby Vision FEL/P7 hidden by the size limit: %d" (count-neutral).
+_DV_SIZE_HIDDEN_STRING_ID = 30680
 
 #: Settle pause between "Kodi announced the player closed"
 #: (`_wait_for_playback_end()`) and the player phase ending
@@ -276,7 +283,28 @@ def _read_stream_filters():
         'max_size_bytes': max_size_gb * 1024 ** 3,
         'exclude_cam': setting_bool(_EXCLUDE_CAM_SETTING, False),
         'cached_only': setting_bool(_CACHED_ONLY_SETTING, False),
+        # The FEL-only axis means nothing without the preference it hangs
+        # off (the dependent setting is disabled, but keeps its stored value).
+        'dv_fel_only': prefer_dv_fel() and setting_bool(_DV_FEL_ONLY_SETTING, False),
     }
+
+
+def prefer_dv_fel():
+    """Whether the user's player decodes Dolby Vision FEL (default off)."""
+    from lib.ui.compat import setting_bool
+
+    return setting_bool(_DV_FEL_SETTING, False)
+
+
+def _sort_pairs(pairs):
+    """`streaminfo.sort_streams()` with the user's `stream_sort` and Dolby
+    Vision FEL preference - the one place every picker, merge and binge
+    sort reads them, so none can drift."""
+    from lib.ui.compat import ADDON
+
+    return streaminfo.sort_streams(
+        pairs, key=ADDON.getSetting('stream_sort') or 'quality', prefer_dv_fel=prefer_dv_fel(),
+    )
 
 
 class StreamsWindow(BaseWindow):
@@ -445,9 +473,7 @@ class StreamsWindow(BaseWindow):
         if batches:
             for batch in batches:
                 self.pairs.extend(batch)
-            from lib.ui.compat import ADDON
-            sort_key = ADDON.getSetting('stream_sort') or 'quality'
-            self.pairs = streaminfo.sort_streams(self.pairs, key=sort_key)
+            self.pairs = _sort_pairs(self.pairs)
         if loading is not None:
             self._loading = loading
         return True
@@ -539,6 +565,20 @@ class StreamsWindow(BaseWindow):
         providers = {info.get('addon') for info, _stream in display_pairs if info.get('addon')}
         single_provider = next(iter(providers)) if len(providers) == 1 else None
         return matched_nothing, display_pairs, hidden_count, single_provider, len(providers)
+
+    def _dv_size_hidden_count(self):
+        """FEL/P7 streams only the size limit hides, 0 unless the user
+        prefers Dolby Vision FEL: whoever sorts for FEL must be told when the
+        size limit quietly removed the very streams they want (a FEL remux is
+        often the biggest file). Streams another filter hides are not counted."""
+        if not prefer_dv_fel():
+            return 0
+        filters = _read_stream_filters()
+        limit = filters['max_size_bytes']
+        if not limit:
+            return 0
+        others = streaminfo.filter_streams(self.pairs, **dict(filters, max_size_bytes=0))
+        return streaminfo.dv_hidden_by_size(others, limit)
 
     def _append_prefix_length(self):
         """Returns how many of `self.pairs`, counted from the front, are
@@ -695,6 +735,9 @@ class StreamsWindow(BaseWindow):
             lines.append(L(_FILTERS_MATCHED_NOTHING_STRING_ID))
         elif hidden_count:
             lines.append(L(_HIDDEN_STRING_ID) % hidden_count)
+            dv_size_hidden = self._dv_size_hidden_count()
+            if dv_size_hidden:
+                lines.append(L(_DV_SIZE_HIDDEN_STRING_ID) % dv_size_hidden)
         if self._loading:
             lines.append(L(_LOADING_STRING_ID))
         self.getControl(INFO_PANEL).setText('\n'.join(lines))
@@ -1862,7 +1905,7 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
 
     import xbmc
 
-    from lib.ui.compat import ADDON, log, setting_bool, setting_int
+    from lib.ui.compat import log, setting_bool, setting_int
     from lib.ui.player import play_direct
 
     if not setting_bool(_BINGE_ENABLE_SETTING, True):
@@ -1885,8 +1928,7 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
             next_pairs = _fetch_stream_pairs(stype, candidate.get('id'), meta)
             if not next_pairs:
                 return last_played
-            sort_key = ADDON.getSetting('stream_sort') or 'quality'
-            next_pairs = streaminfo.sort_streams(next_pairs, key=sort_key)
+            next_pairs = _sort_pairs(next_pairs)
             # The same filters the picker applies to what it shows: an
             # auto-play must not pick what the user hid (an uncached torrent
             # under "cached only", a CAM release, an oversized remux). With
@@ -2116,7 +2158,7 @@ def open_streams(stype, sid, poster=None, heading='', art=None, meta=None, video
     the function now only ever returns False."""
     import xbmc
 
-    from lib.ui.compat import ADDON, L, log, notify
+    from lib.ui.compat import L, log, notify
 
     if prefetched is None:
         if not str(sid or '').startswith('tt'):
@@ -2181,8 +2223,7 @@ def open_streams(stype, sid, poster=None, heading='', art=None, meta=None, video
         notify(L(30030))
         return False
 
-    sort_key = ADDON.getSetting('stream_sort') or 'quality'
-    pairs = streaminfo.sort_streams(pairs, key=sort_key)
+    pairs = _sort_pairs(pairs)
 
     feed = _PickerFeed()
     stop_event = threading.Event()
@@ -2254,7 +2295,7 @@ def open_streams(stype, sid, poster=None, heading='', art=None, meta=None, video
             feed.stop()
             live = False
             with pairs_lock:
-                pairs = streaminfo.sort_streams(list(late_pairs), key=sort_key)
+                pairs = _sort_pairs(list(late_pairs))
 
         if not played:
             # A pick whose play() raised after the handoff began never

@@ -64,6 +64,7 @@ _DEFAULT_LOCALIZED = {
     30208: 'CACHED: %d',
     30212: '%d%% WATCHED',
     30262: 'Hidden by filters: %d',
+    30680: 'DV FEL/P7 hidden by size: %d',
     30341: '%s needs configuration. Open %s in a browser, configure it, then paste the resulting manifest URL',
     30348: 'Showing %d of %d',
     30360: 'New episodes: %d',

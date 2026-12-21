@@ -1623,3 +1623,23 @@ msgstr "%s에서 재생이 멈췄습니다. 다시 버퍼링하는 중입니다"
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "이 프로필은 계정 애드온을 변경할 수 없습니다"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "내 플레이어가 Dolby Vision FEL을 디코딩함"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7: within each resolution when sorting by quality, overall when sorting by size or seeders. No effect with \"Do not sort\". Turn on only if your player and display decode the FEL layer."
+msgstr "Dolby Vision FEL 소스를 먼저, 그다음 P7을 표시합니다. 품질순에서는 각 해상도 안에서, 크기순이나 시더순에서는 전체에서 적용됩니다. \"정렬 안 함\"에서는 효과가 없습니다. 플레이어와 디스플레이가 FEL 레이어를 디코딩할 때만 켜세요."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Dolby Vision FEL 소스만"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "이름에 FEL이 표시된 소스만 보여줍니다. 없으면 안내와 함께 모든 소스를 표시합니다."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "크기 제한으로 숨겨진 Dolby Vision FEL/P7 소스: %d"
