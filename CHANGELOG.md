@@ -4,6 +4,18 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.50.5
+
+- Fix: pressing Back on "Resume playback?" now cancels instead of starting from the beginning and losing your position.
+- Fix: auto-play of the next episode respects your stream filters (cached only, no CAM, size limit).
+- Fix: debrid links no longer start the torrent engine or join the swarm.
+- Fix: search-as-you-type and the Showcase strip keep working after playback.
+- Fix: local add-ons (IPTV, Stream4Me) are no longer uploaded to your Stremio account.
+- Fix: add-ons with a query string in their address load their catalogs again.
+- Fix: the engine supervisor recovers from more errors, and an interrupted engine download resumes.
+- Fix: Stream4Me bridge accepts only local requests and caches results more safely.
+- Fix: a malformed, deeply nested add-on response can no longer crash Kodi 19.
+
 ## v0.50.4
 
 - Comes with rivulet-engine v0.37.0, installed automatically. It adds an optional disk-backed piece cache, an optional access token for the local API and Android library entry points. Kodi uses none of them, so nothing changes for you.
