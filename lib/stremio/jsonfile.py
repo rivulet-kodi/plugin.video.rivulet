@@ -19,7 +19,59 @@ wear it brings.
 import json
 import math
 import os
+import re
 import tempfile
+
+#: Deepest container nesting `loads()` hands to the JSON parser. Real
+#: payloads (manifests, catalogs, caches) nest a handful of levels.
+MAX_DEPTH = 128
+
+#: A JSON string literal, and the brackets outside of one.
+_STRINGS = (re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL), re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL))
+_BRACKETS = (re.compile(rb'[\[\]{}]'), re.compile(r'[\[\]{}]'))
+
+
+def _too_deep(raw):
+    """Whether `raw` (bytes or str) nests containers deeper than MAX_DEPTH.
+
+    Counting the openers bounds the depth from above, so ordinary payloads
+    are cleared by two C-speed `count()` calls. Only a document with more
+    openers than MAX_DEPTH pays for the exact walk, which skips string
+    contents so a quoted bracket does not count.
+    """
+    text = isinstance(raw, str)
+    if text:
+        openers = raw.count('[') + raw.count('{')
+    else:
+        openers = raw.count(b'[') + raw.count(b'{')
+    if openers <= MAX_DEPTH:
+        return False
+    stripped = _STRINGS[text].sub('' if text else b'', raw)
+    depth = 0
+    for bracket in _BRACKETS[text].findall(stripped):
+        if bracket in ('[', '{', b'[', b'{'):
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        else:
+            depth -= 1
+    return False
+
+
+def loads(raw):
+    """`json.loads(raw)` that raises ValueError for a document nested past
+    MAX_DEPTH instead of recursing into it.
+
+    A document of a few thousand `[` reaches the interpreter's recursion
+    limit inside the C parser. Python raises RecursionError there, but on
+    CPython 3.8 (Kodi 19) a garbage collection that runs a finalizer at that
+    depth leaves the thread's overflow flag set, and the parser's next
+    levels then abort the whole process ("Cannot recover from stack
+    overflow"). Rejecting the nesting first never gets near the limit.
+    """
+    if _too_deep(raw):
+        raise ValueError('JSON nested deeper than %d levels' % MAX_DEPTH)
+    return json.loads(raw)
 
 
 def write_json(path, payload, prefix):
@@ -53,10 +105,8 @@ def read_json(path):
     is whatever an older release, or a half-broken disk, left behind."""
     try:
         with open(path) as handle:
-            return json.load(handle)
-    except (OSError, ValueError, RecursionError):
-        # RecursionError: a document nested past the interpreter's limit
-        # is not a ValueError to `json`, but is as unusable as a torn one.
+            return loads(handle.read())
+    except (OSError, ValueError):
         return None
 
 
