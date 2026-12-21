@@ -295,6 +295,12 @@ def credits_reached(position_ms, duration_ms, *, final, progressed, failed, outr
     return outro_start_ms is not None and position_ms >= outro_start_ms - OUTRO_TOLERANCE_MS
 
 
+def credits_by_outro(position_ms, duration_ms, outro_start_ms):
+    """Whether a push :func:`credits_reached` accepted owes it to the
+    trusted credits start rather than to the ratio (for the log only)."""
+    return outro_start_ms is not None and position_ms <= duration_ms * CREDITS_THRESHOLD_RATIO
+
+
 def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
                    video_ids=None, next_video_id=None, elapsed_ms=None, speed=1,
                    final=False, progressed=False, failed=False, outro_start_ms=None):

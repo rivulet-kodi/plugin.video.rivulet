@@ -37,8 +37,15 @@ _MAX_WORKERS = 2
 #: Episodes remembered per process; a binge session touches a handful.
 _CACHE_LIMIT = 16
 
-_cache = OrderedDict()  # type: OrderedDict[tuple, dict]
+_cache = OrderedDict()  # type: OrderedDict[tuple, Segments]
 _cache_lock = threading.Lock()
+
+
+class Segments(dict):
+    """`{kind: Segment}` plus `report`, a log-ready account of the lookup:
+    how each provider answered and which of their segments were dropped."""
+
+    report = ''
 
 
 def skipdb_url(imdb_id, season, episode, duration_s):
@@ -72,16 +79,17 @@ def _new_session():
 
 
 def _fetch(url, parse, session_factory):
-    """`parse(payload)` of `url`, or None when the provider could not be
-    read (every failure; the reason is not interesting to the player)."""
+    """`(parse(payload), status)` of `url`: `status` is 'ok', 'timeout' or
+    'failed' and the parsed value None when the provider could not be read
+    (every failure; the reason is only ever logged, never acted on)."""
     session = None
     try:
         session = (session_factory or _new_session)()
         if session is None:
-            return None
-        return parse(addons.fetch_json(session, TIMEOUT_SECONDS, url))
-    except Exception:  # noqa: BLE001 - a provider failure must never reach the player
-        return None
+            return None, 'failed'
+        return parse(addons.fetch_json(session, TIMEOUT_SECONDS, url)), 'ok'
+    except Exception as exc:  # noqa: BLE001 - a provider failure must never reach the player
+        return None, 'timeout' if 'timeout' in addons.addon_error_detail(exc).lower() else 'failed'
     finally:
         close = getattr(session, 'close', None)
         if callable(close):
@@ -89,6 +97,12 @@ def _fetch(url, parse, session_factory):
                 close()
             except Exception:  # noqa: BLE001 - closing is best effort
                 pass
+
+
+def _copy(segments):
+    copy = Segments(segments)
+    copy.report = segments.report
+    return copy
 
 
 def lookup(imdb_id, season, episode, duration_s, session_factory=None):
@@ -106,7 +120,7 @@ def lookup(imdb_id, season, episode, duration_s, session_factory=None):
     with _cache_lock:
         if key in _cache:
             _cache.move_to_end(key)
-            return dict(_cache[key])
+            return _copy(_cache[key])
     duration_known = duration_s > 0
     jobs = (
         (skipdb_url(imdb_id, season, episode, duration_s),
@@ -114,14 +128,19 @@ def lookup(imdb_id, season, episode, duration_s, session_factory=None):
         (introdb_url(imdb_id, season, episode), skipsegments.parse_introdb),
     )
     try:
-        answers = map_bounded(lambda job: _fetch(job[0], job[1], session_factory), jobs, _MAX_WORKERS)
-        merged = skipsegments.merge_segments(
-            answers[0], answers[1], duration_s * 1000, movie=season is None)
+        fetched = map_bounded(lambda job: _fetch(job[0], job[1], session_factory), jobs, _MAX_WORKERS)
+        answers = [answer for answer, _status in fetched]
+        dropped = []
+        merged = Segments(skipsegments.merge_segments(
+            answers[0], answers[1], duration_s * 1000, movie=season is None, dropped=dropped))
+        merged.report = 'skipdb %s, introdb %s' % (fetched[0][1], fetched[1][1])
+        if dropped:
+            merged.report += '; dropped: ' + ', '.join(dropped)
     except Exception:  # noqa: BLE001 - never raise into the player
-        return {}
+        return Segments()
     if all(answer is not None for answer in answers):
         with _cache_lock:
             _cache[key] = merged
             while len(_cache) > _CACHE_LIMIT:
                 _cache.popitem(last=False)
-    return dict(merged)
+    return _copy(merged)

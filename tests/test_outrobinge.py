@@ -20,7 +20,7 @@ def _outro(quality='exact', start=START * 1000):
 
 class Rig:
     def __init__(self, segments=None, prepared='ready', verdict=True, seconds=10, countdown=None):
-        self.pending, self.published, self.countdowns = [], [], []
+        self.pending, self.published, self.countdowns, self.infos = [], [], [], []
         self.playing = True
         self.prepared = prepared
         self.verdict = verdict
@@ -37,7 +37,8 @@ class Rig:
 
         self.binge = outrobinge.OutroBinge(
             ('tt0903747', 5, 14), CANDIDATE, seconds, prepare, countdown or default_countdown, 'S05E15',
-            self.published.append, lookup=lambda *a: self.segments, spawn=self.pending.append)
+            self.published.append, lookup=lambda *a: self.segments, spawn=self.pending.append,
+            info=self.infos.append)
 
     def run_pending(self):
         while self.pending:
@@ -238,3 +239,45 @@ def test_back_is_a_declined_outcome():
     rig.ready()
     rig.tick(START)
     assert rig.binge.outcome == outrobinge.DECLINED and rig.binge.prepared is None
+
+
+def _infos(rig, key):
+    return [line for line in rig.infos if key in line]
+
+
+def test_the_steps_to_a_hand_off_are_each_logged_once():
+    rig = Rig()
+    rig.ready()
+    assert rig.tick(START) == outrobinge.HANDOFF
+    rig.tick(START + 1)
+    for key in ('prefetch: started', 'prefetch: finished', 'armed', 'countdown: started', 'handed off'):
+        assert len(_infos(rig, key)) == 1, key
+    assert '2500.0' in _infos(rig, 'armed')[0]
+
+
+def test_declined_countdown_and_the_fallback_reasons_are_logged():
+    rig = Rig(verdict=None)
+    rig.ready()
+    rig.tick(START)
+    assert len(_infos(rig, 'declined')) == 1
+    late = Rig()
+    late.tick(100)
+    late.run_pending()
+    late.tick(101)
+    late.tick(START)
+    assert len(_infos(late, 'none (next episode not ready')) == 1
+    unfit = Rig(segments=_outro())
+    unfit.tick(100, 2510)
+    unfit.run_pending()
+    unfit.tick(101, 2510)
+    assert len(_infos(unfit, 'does not fit')) == 1
+
+
+def test_a_cancelled_prefetch_is_logged():
+    rig = Rig()
+    rig.tick(100)
+    rig.run_pending()
+    rig.tick(101)
+    rig.binge.close()
+    rig.run_pending()
+    assert len(_infos(rig, 'prefetch: cancelled')) == 1

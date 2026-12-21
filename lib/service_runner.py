@@ -1311,6 +1311,12 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             if not live and library.credits_reached(position_ms, duration_ms, final=final,
                                                      progressed=progressed, failed=failed,
                                                      outro_start_ms=outro_start_ms):
+                if library.credits_by_outro(position_ms, duration_ms, outro_start_ms):
+                    log_fn(xbmc_module.LOGINFO, "watched: finished by the trusted outro (position %.1fs, outro start %.1fs)"
+                           % (position_ms / 1000.0, outro_start_ms / 1000.0))
+                else:
+                    log_fn(xbmc_module.LOGINFO, "watched: finished by the ratio rule (position %.1fs of %.1fs)"
+                           % (position_ms / 1000.0, duration_ms / 1000.0))
                 self._settle_finished_progress(context, duration_ms, sampled_at)
 
         def _settle_finished_progress(self, context, duration_ms, sampled_at):
@@ -2409,7 +2415,7 @@ class Supervisor:
             self._stop_process(self.state.proc)
 
 
-def _build_skip_controller(addon, notify, log, warning_level):
+def _build_skip_controller(addon, notify, log, warning_level, info_level):
     """The `SkipController` of intro/recap/credits skipping with its Kodi
     overlay, or None when it cannot be built: the service must come up
     without it, as it did before skipping existed."""
@@ -2422,6 +2428,7 @@ def _build_skip_controller(addon, notify, log, warning_level):
             SkipOverlay(addon),
             notify,
             lambda message: log(warning_level, message),
+            info=lambda message: log(info_level, message),
         )
     except Exception as exc:  # noqa: BLE001 - skipping is optional; never keep the service from starting
         log(warning_level, "skip segments unavailable: %r" % (exc,))
@@ -2470,7 +2477,7 @@ def main():
 
     store = Store(profile_dir)
     sync_enabled = lambda: _settings.setting_bool(addon, "sync_progress", True)  # noqa: E731
-    skip = _build_skip_controller(addon, notify, log, xbmc.LOGWARNING)
+    skip = _build_skip_controller(addon, notify, log, xbmc.LOGWARNING, xbmc.LOGINFO)
     progress_player = build_progress_player(xbmc, store, StremioAPI(), log, sync_enabled, skip=skip)
     # Own client: the player pushes from Kodi's callback thread too, and a
     # requests.Session is not safe to share across threads.

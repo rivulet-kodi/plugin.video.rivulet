@@ -62,7 +62,7 @@ def _spawn_thread(target):
 
 class OutroBinge:
     def __init__(self, identity, candidate, countdown_seconds, prepare, countdown, label, publish,
-                 lookup=skipproviders.lookup, spawn=_spawn_thread, log=None):
+                 lookup=skipproviders.lookup, spawn=_spawn_thread, log=None, info=None):
         """`identity` is `lib.skipsegments.identity_from_context`'s tuple for
         the episode being played, `candidate` the next episode (a Stremio
         video dict). `prepare(candidate, should_stop)` fetches silently
@@ -70,7 +70,9 @@ class OutroBinge:
         `countdown(label, seconds, should_stop)` is
         `streamswindow._binge_countdown`'s True/None/False contract (None
         when `should_stop()` fires); `label` names the candidate in it;
-        `publish(fields)` merges fields into the now-playing context."""
+        `publish(fields)` merges fields into the now-playing context.
+        `log(message)` takes failures, `info(message)` the one-line account
+        of each step the countdown took (never per tick)."""
         self.identity = identity
         self.candidate = candidate
         #: What `prepare` returned; kept only while a hand-off may use it.
@@ -89,6 +91,7 @@ class OutroBinge:
         self._lookup = lookup
         self._spawn = spawn
         self._log = log or (lambda message: None)
+        self._info = info or (lambda message: None)
         self._cancel = threading.Event()
         self._started = False
         self._segments = None
@@ -149,6 +152,8 @@ class OutroBinge:
             return None
         # At or past the credits' start.
         if not self._armed or total_s - position_s < self._seconds + FIT_MARGIN_S:
+            self._fall_back('next episode not ready in time' if not self._armed
+                            else 'countdown does not fit before the end')
             self._finish()
             return None
         return self._run_countdown(still_playing)
@@ -157,16 +162,27 @@ class OutroBinge:
         """The lookup answered: decide whether a countdown is possible and
         start fetching the next episode."""
         start_ms = skipsegments.outro_start_ms(self._segments)
-        if start_ms is None or position_s * 1000 >= start_ms \
-                or total_s - start_ms / 1000.0 < self._seconds + FIT_MARGIN_S:
+        reason = None
+        if start_ms is None:
+            reason = 'no outro known'
+        elif position_s * 1000 >= start_ms:
+            reason = 'lookup answered after the credits started'
+        elif total_s - start_ms / 1000.0 < self._seconds + FIT_MARGIN_S:
+            reason = 'countdown does not fit between the outro start and the end'
+        if reason is not None:
+            self._fall_back(reason)
             self._finish()
             return None
         self._start_ms = start_ms
         trusted = skipsegments.trusted_outro_start_ms(self._segments)
         if trusted is not None:
             self._publish({'outro_start_ms': trusted})
+        self._info('outro countdown: outro starts at %.1fs, prefetching %s' % (start_ms / 1000.0, self._label))
         self._spawn(self._fetch)
         return None
+
+    def _fall_back(self, reason):
+        self._info('outro countdown: none (%s), the end-of-file countdown applies' % reason)
 
     def _arm_when_ready(self):
         """Promise the countdown to the service once the streams are in,
@@ -174,33 +190,44 @@ class OutroBinge:
         if self._armed or not self._fetched:
             return
         if self.prepared is None:
+            self._fall_back('next episode has no playable stream')
             self._finish()
             return
         self._armed = True
+        self._info('outro countdown: armed (outro start %.1fs, %s ready)' % (self._start_ms / 1000.0, self._label))
         self._publish({'outro_countdown': True})
 
     def _run_countdown(self, still_playing):
         self._finished = True
+        self._info('outro countdown: started (%ds) for %s' % (self._seconds, self._label))
         verdict = self._countdown(self._label, self._seconds, lambda: not still_playing())
         if verdict is False:
+            self._info('outro countdown: aborted, Kodi is shutting down')
             return ABORT
         if verdict is True and still_playing():
+            self._info('outro countdown: handed off to %s' % self._label)
             self.confirmed = True
             self._armed = False     # playback ends now; nothing left to withdraw
             return HANDOFF
         interrupted = not still_playing()
         self.outcome = INTERRUPTED if interrupted else DECLINED
+        if not interrupted:
+            self._info('outro countdown: declined with Back, playback continues')
         self._finish(keep_prepared=interrupted)
         return None
 
     def _fetch(self):
+        self._info('outro prefetch: started')
         try:
             self.prepared = self._prepare(self.candidate, self._cancel.is_set)
         except Exception as exc:  # noqa: BLE001 - a fetch must never raise out of its thread
             self._log('outro prefetch failed: %r' % (exc,))
             self.prepared = None
         if self._cancel.is_set():
+            self._info('outro prefetch: cancelled')
             self.prepared = None
+        else:
+            self._info('outro prefetch: finished, %s' % ('ready' if self.prepared is not None else 'nothing playable'))
         self._fetched = True
 
     def _look_up(self, duration_s):
