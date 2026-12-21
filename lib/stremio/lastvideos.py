@@ -18,6 +18,9 @@ a library record.
 Kodi-independent (see ``AGENTS.md``), like the rest of ``lib.stremio``.
 """
 
+import datetime
+import re
+
 from lib import livetv
 from lib.stremio.addons import AddonError, _catalog_extra_names, addon_supports, iter_manifests
 
@@ -96,11 +99,35 @@ def plan_requests(addons, id_types):
     return plans
 
 
-def _released(video):
-    released = video.get('released')
-    if not isinstance(released, str) or len(released) < 19:
+_ISO_RE = re.compile(
+    r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d(?::?\d\d)?)?\Z'
+)
+
+
+def _utc_stamp(text):
+    """`text` as ``YYYY-MM-DDTHH:MM:SSZ`` in UTC, or None. A numeric UTC
+    offset is applied (parsed by hand: `fromisoformat` rejects ``Z`` and
+    some offset forms before Python 3.11). Text that is not a full
+    timestamp keeps its first 19 characters read as UTC."""
+    if not isinstance(text, str) or len(text) < 19:
         return None
-    return released[:19] + 'Z'
+    match = _ISO_RE.match(text)
+    if match is None or match.group(2) in (None, 'Z'):
+        return text[:19] + 'Z'
+    zone = match.group(2)
+    digits = zone[1:].replace(':', '')
+    offset = datetime.timedelta(hours=int(digits[:2]), minutes=int(digits[2:] or 0))
+    if zone[0] == '-':
+        offset = -offset
+    try:
+        moment = datetime.datetime.strptime(match.group(1), '%Y-%m-%dT%H:%M:%S') - offset
+    except (ValueError, OverflowError):
+        return text[:19] + 'Z'
+    return moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _released(video):
+    return _utc_stamp(video.get('released'))
 
 
 def reduce_metas(metas):
@@ -149,10 +176,9 @@ def new_videos(entry, pairs, now_iso):
     if not should_pull(entry) or not isinstance(pairs, list):
         return []
     state = entry.get('state') if isinstance(entry.get('state'), dict) else {}
-    last = state.get('lastWatched')
-    if not isinstance(last, str) or len(last) < 19:
+    last = _utc_stamp(state.get('lastWatched'))
+    if last is None:
         return []
-    last = last[:19] + 'Z'
     return [
         pair for pair in pairs
         if isinstance(pair, list) and len(pair) == 2

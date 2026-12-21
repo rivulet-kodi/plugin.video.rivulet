@@ -151,6 +151,7 @@ class PageCache:
         self.path = path
         self._clock = clock or time.time
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._entries = {}
         self._load()
 
@@ -219,11 +220,14 @@ class PageCache:
 
     def save(self):
         """One rewrite of the whole file."""
-        # A copy: json.dumps runs outside the lock, and a revalidation
+        # The snapshot is taken once `_write_lock` is held, so queued savers
+        # each persist the latest state and an older one never lands last.
+        # A copy: json.dumps runs outside `_lock`, and a revalidation
         # storing a page meanwhile must not resize the dict it walks.
-        with self._lock:
-            payload = {'entries': dict(self._entries)}
-        directory = os.path.dirname(self.path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        _atomic_write(self.path, payload)
+        with self._write_lock:
+            with self._lock:
+                payload = {'entries': dict(self._entries)}
+            directory = os.path.dirname(self.path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            _atomic_write(self.path, payload)

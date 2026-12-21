@@ -324,3 +324,19 @@ def test_malformed_loaded_pages_do_not_break_save_or_eviction(tmp_path, monkeypa
     cache.save()
     assert set(json.loads(path.read_text())['entries']) == {'new'}
     assert PageCache(str(path), clock=lambda: 2).lookup('new')[0] == 'fresh'
+
+
+def test_save_snapshots_after_taking_the_write_lock(tmp_path):
+    """A saver queued behind another must persist the newest entries."""
+    import threading
+
+    cache = PageCache(str(tmp_path / 'pages.json'))
+    cache.store('a', [_meta(1)])
+    cache._write_lock.acquire()
+    saver = threading.Thread(target=cache.save)
+    saver.start()
+    cache.store('b', [_meta(2)])  # lands while the saver waits on the lock
+    cache._write_lock.release()
+    saver.join()
+    with open(cache.path) as handle:
+        assert set(json.load(handle)['entries']) == {'a', 'b'}

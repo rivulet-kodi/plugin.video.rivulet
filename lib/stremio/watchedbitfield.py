@@ -34,6 +34,9 @@ import zlib
 #: season 0 comes before season 1. This is NOT ``binge._sort_key``
 #: (that one sorts Specials last, which is correct for "what plays
 #: next" and wrong for the bitmap).
+#: How many more slots than the current video list an old anchor length may
+#: claim (episodes an addon dropped since the field was written).
+_MAX_ANCHOR_SLACK = 100000
 _MISSING_SERIES = -9223372036854775808
 
 
@@ -136,7 +139,12 @@ class WatchedBitfield:
             raise BitFieldError('invalid components length')
         serialized_buf = components.pop()
         anchor_length_text = components.pop()
-        if not anchor_length_text.isdigit():
+        if not (anchor_length_text.isascii() and anchor_length_text.isdigit()):
+            raise BitFieldError('invalid anchor length')
+        # The anchor is one of `video_ids` (or absent), so its length cannot
+        # sensibly exceed what the video list can have grown to; a huge
+        # value would pad gigabytes and loop that many times.
+        if len(anchor_length_text) > 9 or int(anchor_length_text) > _MAX_ANCHOR_SLACK + len(video_ids):
             raise BitFieldError('invalid anchor length')
         anchor_length = int(anchor_length_text)
         anchor_video_id = ':'.join(components)

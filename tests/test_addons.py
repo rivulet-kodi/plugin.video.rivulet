@@ -1235,3 +1235,65 @@ def test_get_field_drops_non_dict_list_items_like_vec_skip_error():
         responses=[_json_response({"metas": [{"id": "a"}, "junk", None, 3, {"id": "b"}]})]
     )
     assert client._get_field(MANIFEST_URL, "metas", "list") == [{"id": "a"}, {"id": "b"}]
+
+
+def test_redirect_from_public_host_to_loopback_is_refused():
+    """A public addon must not steer the device at the local engine."""
+    client = AddonClient()
+    client.session = FakeSession(
+        responses=[FakeResponse(status_code=302, headers={"Location": "http://127.0.0.1:11470/abc/remove"})]
+    )
+    with pytest.raises(AddonError):
+        client.manifest(MANIFEST_URL)
+    assert len(client.session.calls) == 1
+
+
+def test_redirect_between_local_hosts_is_followed():
+    client = AddonClient()
+    client.session = FakeSession(
+        responses=[
+            FakeResponse(status_code=302, headers={"Location": "http://127.0.0.1:2/manifest.json"}),
+            _json_response({"id": "org.local"}),
+        ]
+    )
+    assert client.manifest("http://localhost:1/manifest.json") == {"id": "org.local"}
+
+
+def test_build_resource_url_keeps_the_transport_query_after_the_path():
+    assert (
+        build_resource_url("https://h/manifest.json?x=1", "catalog", "movie", "top")
+        == "https://h/catalog/movie/top.json?x=1"
+    )
+    assert build_resource_url("https://h/a/?x=1", "meta", "movie", "tt1") == "https://h/a/meta/movie/tt1.json?x=1"
+
+
+def test_ipv4_mapped_public_address_is_not_local():
+    with pytest.raises(AddonError):
+        validate_transport_url("http://[::ffff:8.8.8.8]/manifest.json")
+    validate_transport_url("http://[::ffff:192.168.1.5]/manifest.json")
+
+
+@pytest.mark.parametrize("host", [
+    "127.1", "2130706433", "0x7f.1", "0177.0.0.1", "localhost.", "foo.localhost", "10.1", "0xa.1.1.1",
+    "1.2.3.4.5",
+])
+def test_legacy_and_numeric_looking_hosts_are_local_or_refused(host):
+    from lib.stremio.addons import _is_local_host
+
+    assert _is_local_host(host) is True
+
+
+@pytest.mark.parametrize("host", ["8.8.8.8", "134744072", "0x8.8.8.8", "example.com", "localhost.example.com"])
+def test_public_spellings_are_not_local(host):
+    from lib.stremio.addons import _is_local_host
+
+    assert _is_local_host(host) is False
+
+
+@pytest.mark.parametrize("target", ["http://2130706433:11470/x", "http://127.1:11470/x", "http://localhost.:1/x"])
+def test_redirect_from_public_host_to_legacy_loopback_spelling_is_refused(target):
+    client = AddonClient()
+    client.session = FakeSession(responses=[FakeResponse(status_code=302, headers={"Location": target})])
+    with pytest.raises(AddonError):
+        client.manifest(MANIFEST_URL)
+    assert len(client.session.calls) == 1
