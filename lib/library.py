@@ -700,10 +700,11 @@ def _normalize_iso(value):
     if len(stamp) != 19 or stamp[10] != 'T' or len(offset) != 6 or offset[0] not in '+-':
         return None
     try:
-        parsed = datetime.datetime.fromisoformat(stamp + offset)
-    except ValueError:
+        return iso8601_utc(datetime.datetime.fromisoformat(stamp + offset))
+    except (ValueError, OverflowError):
+        # OverflowError: a year-1 or year-9999 instant whose offset moves
+        # the UTC form out of the representable range.
         return None
-    return iso8601_utc(parsed)
 
 
 def progress_from_library_item(item):

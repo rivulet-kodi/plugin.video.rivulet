@@ -59,18 +59,12 @@ input in this addon (it only ever decompresses payloads it just
 produced, in tests), but "return None on garbage" is a safer default
 than an uncaught exception regardless.
 
-Scope/limitation: operates on Python `str` code points directly. JS
-strings are sequences of UTF-16 CODE UNITS, so a supplementary-plane
-character (code point > 0xFFFF - most emoji) is stored as TWO UTF-16
-code units there but ONE Python `str` element here. Round-tripping
-through this module alone is always correct (`decompress_from_
-encoded_uri_component(compress_to_encoded_uri_component(x)) == x` for
-any `x`), but a payload compressed by this module would not byte-for-
-byte match one produced by the JS/Rust reference for text containing
-such characters. Every payload this module actually encodes for this
-addon (URLs, filenames, small integers, JSON punctuation) is entirely
-within the Basic Multilingual Plane, so this is a documented non-goal,
-not a bug.
+Scope: like the JavaScript original, this works on UTF-16 CODE UNITS. A
+supplementary-plane character (code point > 0xFFFF, e.g. most emoji) is
+compressed as its surrogate pair, so the payload matches the reference
+byte for byte and the decoder rejoins the pair. A Python `str` holding
+an adjacent high+low surrogate pair as two separate code points is
+indistinguishable from the one character they encode and decodes as it.
 """
 
 #: The 64-character alphabet `compressToEncodedURIComponent` packs 6-bit
@@ -189,6 +183,16 @@ def _compress(uncompressed, bits_per_char):
     return context_data
 
 
+def _utf16_units(text):
+    """`text` as a string of UTF-16 code units (one `str` element each), the
+    unit JS strings and the reference implementations are made of. Lone
+    surrogates pass through unchanged."""
+    if text.isascii():
+        return text
+    raw = text.encode('utf-16-le', 'surrogatepass')
+    return ''.join(map(chr, memoryview(raw).cast('H')))
+
+
 def compress_to_encoded_uri_component(text):
     """`lz-string`'s `compressToEncodedURIComponent(text)`: compress
     `text` into a string safe to drop straight into a URL query value
@@ -197,7 +201,7 @@ def compress_to_encoded_uri_component(text):
     """
     if text is None:
         return ''
-    digits = _compress(text, _BITS_PER_CHAR)
+    digits = _compress(_utf16_units(text), _BITS_PER_CHAR)
     return ''.join(_URI_SAFE_ALPHABET[digit] for digit in digits)
 
 
@@ -334,4 +338,7 @@ def decompress_from_encoded_uri_component(data):
     code_points = _decompress_digits(digits, _BITS_PER_CHAR)
     if code_points is None:
         return None
-    return ''.join(chr(code_point) for code_point in code_points)
+    units = ''.join(chr(code_point) for code_point in code_points)
+    if units.isascii():
+        return units
+    return units.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'surrogatepass')
