@@ -375,6 +375,36 @@ def test_install_binary_checksum_mismatch_raises_download_error_and_cleans_up(
     assert not (tmp_path / "rivulet-engine").exists()
 
 
+class _Abort(Exception):
+    keeps_partial = True
+
+
+def test_install_binary_abort_keeps_the_part_file_and_the_next_run_resumes_it(
+        tmp_path, monkeypatch, fake_requests):
+    """A Kodi quit mid-download must not discard the bytes fetched so far:
+    the next start continues from them with a Range request."""
+    _set_platform(monkeypatch, "Linux", "x86_64")
+    payload = bytes(range(256)) * 8
+    monkeypatch.setitem(PINNED_SHA256, ("Linux", "x86_64"), hashlib.sha256(payload).hexdigest())
+    part = tmp_path / ".stremio-server.part"
+    fake_requests.queue_get(_StreamResponse(payload))
+
+    def abort_after_first_chunk(done, total):
+        raise _Abort()
+
+    with pytest.raises(_Abort):
+        install_binary(str(tmp_path), progress_cb=abort_after_first_chunk)
+
+    assert part.read_bytes() == payload  # whole chunk was written before the callback ran
+
+    part.write_bytes(payload[:700])
+    fake_requests.queue_get(_RangeResponse(payload[700:], 206))
+    digest = serverbin._download_to_file("http://x/a", str(part), None)
+
+    assert digest == hashlib.sha256(payload).hexdigest()
+    assert fake_requests.calls[-1]["kwargs"]["headers"]["Range"] == "bytes=700-"
+
+
 def test_install_binary_rejects_path_traversal_member_names(tmp_path, monkeypatch, fake_requests):
     _set_platform(monkeypatch, "Linux", "x86_64")
     archive_bytes = _make_tar_gz({"../rivulet-engine": b"malicious-payload"})

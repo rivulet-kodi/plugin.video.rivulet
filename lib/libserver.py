@@ -246,12 +246,8 @@ class LibraryServer:
         if not logrotate.check_due(self._last_rotate_check, now):
             return
         self._last_rotate_check = now
-        live_path = logrotate.oversized_live_log(self.log_path)
-        if live_path is None:
-            return
-        if live_path == self.log_path:
-            logrotate.rename_to_backup(self.log_path)
-        else:
+        live_path = logrotate.rotate_live_log(self.log_path)
+        if live_path is not None:
             try:
                 os.truncate(live_path, 0)
             except OSError:

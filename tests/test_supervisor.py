@@ -270,6 +270,40 @@ def test_restart_request_resets_state(tmp_path):
     assert sup.monitor.restart_requested is False
 
 
+def test_failed_stop_keeps_the_settings_restart_pending(tmp_path):
+    sup = make(tmp_path)
+    proc = Proc(stop_error=RuntimeError("wedged"))
+    sup.state.proc = proc
+    sup.state.backoff_idx = 2
+    sup.monitor.restart_requested = True
+
+    sup.tick_progress_and_restart(sup.state)
+
+    assert sup.state.proc is proc
+    assert sup.monitor.restart_requested is True
+    proc.stop_error = None
+    sup.tick_progress_and_restart(sup.state)
+    assert sup.state.proc is None and proc.stops == 2
+    assert sup.monitor.restart_requested is False
+
+
+def test_run_survives_a_stray_exception_from_dispatch(tmp_path):
+    sup = make(tmp_path, abort_after=2)
+    calls = []
+
+    def dispatch(state):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("stray")
+        return 1.0, False
+
+    sup.dispatch = dispatch
+    sup.run()
+
+    assert len(calls) == 2
+    assert any("stray" in msg for _level, msg in sup.logs)
+
+
 def test_progress_sampling_failure_is_logged_not_raised(tmp_path):
     sup = make(tmp_path, player=Player(error=RuntimeError("x")))
     sup.tick_progress_and_restart(sup.state)

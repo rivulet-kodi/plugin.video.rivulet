@@ -55,7 +55,11 @@ BINARY_NAME = "rivulet-engine"
 LIBRARY_NAME = "librivulet-engine.so"
 PART_SUFFIX = ".part"
 DOWNLOAD_CHUNK_SIZE = 64 * 1024
-REQUEST_TIMEOUT = 30
+#: (connect, read) seconds. Short on purpose: the service thread cannot
+#: notice Kodi's abort while blocked in a socket call, and Kodi force-kills
+#: a script that outlives its abort by ~5s. Both are per-attempt, and a
+#: timed-out attempt is retried (resuming the `.part` file).
+REQUEST_TIMEOUT = (4, 8)
 DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_BACKOFF = 2.0
 VERIFY_TIMEOUT = 15
@@ -455,7 +459,8 @@ def _hash_file(path):
 
 def _download_attempt(url, dest_path, progress_cb, resume):
     """One download attempt; with `resume` it continues the existing
-    `dest_path` via an HTTP Range request (falling back to a full restart if
+    `dest_path` (left by an earlier attempt or an aborted run) via an HTTP
+    Range request (falling back to a full restart if
     the server ignores Range). Raises requests.RequestException on a
     transport failure, leaving the partial file in place for the retry."""
     headers = {"User-Agent": USER_AGENT}
@@ -521,14 +526,18 @@ def _download_to_file(url, dest_path, progress_cb, sleep_fn=None):
         if attempt:
             sleep(DOWNLOAD_BACKOFF * (2 ** (attempt - 1)))
         try:
-            return _download_attempt(url, dest_path, progress_cb, resume=attempt > 0)
+            return _download_attempt(url, dest_path, progress_cb, resume=True)
         except requests.RequestException as exc:
             last_exc = exc
             if _is_permanent_http_error(exc):
                 break
-        except Exception:
-            # Includes a cancel signalled by progress_cb raising DownloadCancelled.
-            _safe_remove(dest_path)
+        except Exception as exc:
+            # A service abort (raised from progress_cb or sleep_fn and marked
+            # `keeps_partial`) is not a corrupt state: keep the `.part` so the
+            # next start resumes it with a Range request instead of
+            # downloading from byte 0. A user's DownloadCancelled discards it.
+            if not getattr(exc, "keeps_partial", False):
+                _safe_remove(dest_path)
             raise
     _safe_remove(dest_path)
     raise DownloadError("download failed: %s" % last_exc)
@@ -746,8 +755,13 @@ def install_binary(dest_dir, progress_cb=None, sleep_fn=None):
     os.makedirs(dest_dir, exist_ok=True)
     archive_path = os.path.join(dest_dir, ".stremio-server" + PART_SUFFIX)
 
+    keep_archive = False
     try:
-        digest = _download_to_file(download_url, archive_path, progress_cb, sleep_fn)
+        try:
+            digest = _download_to_file(download_url, archive_path, progress_cb, sleep_fn)
+        except Exception as exc:
+            keep_archive = getattr(exc, "keeps_partial", False)
+            raise
 
         if digest.lower() != expected_sha256.lower():
             raise DownloadError("checksum mismatch for %s" % asset_name)
@@ -790,7 +804,8 @@ def install_binary(dest_dir, progress_cb=None, sleep_fn=None):
         finally:
             _safe_remove(tmp_binary_path)
     finally:
-        _safe_remove(archive_path)
+        if not keep_archive:
+            _safe_remove(archive_path)
 
     _write_stamp(dest_dir, TAG_STAMP_NAME)
     return final_path
