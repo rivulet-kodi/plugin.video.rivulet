@@ -683,7 +683,7 @@ def test_server_download_download_error_notifies_and_logs_error(load_router, mon
     assert progress.closed == 1
 
 
-def test_server_download_user_cancel_mid_download_notifies_download_error(load_router, monkeypatch):
+def test_server_download_user_cancel_mid_download_exits_silently(load_router, monkeypatch):
     """RivuletProgress.iscanceled() is checked by the REAL progress_cb
     defined inside _download_server_binary() (not mocked here) - only
     install_binary() itself is faked, and it just drives that real
@@ -704,7 +704,9 @@ def test_server_download_user_cancel_mid_download_notifies_download_error(load_r
 
     ctx.router.run()
 
-    assert [msg for _, msg, _, _ in ctx.env.notifications] == ['STR30063']
+    # Cancel is the user's choice: no failure toast, no error log.
+    assert ctx.env.notifications == []
+    assert not any(level == sys.modules['xbmc'].LOGERROR for _msg, level in ctx.env.log_calls)
     assert progress.closed == 1
 
 

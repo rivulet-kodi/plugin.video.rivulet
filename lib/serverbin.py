@@ -133,6 +133,12 @@ class DownloadError(Exception):
     """Raised for any failure while fetching/installing the server binary."""
 
 
+class DownloadCancelled(Exception):
+    """Raised by a progress callback when the user cancels the download.
+    Not a `DownloadError`: a cancel is no failure and must not be reported
+    as one."""
+
+
 class NoAssetError(DownloadError):
     """Raised when SERVER_TAG has no pinned asset for this platform/arch."""
 

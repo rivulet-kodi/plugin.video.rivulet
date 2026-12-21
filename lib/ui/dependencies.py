@@ -28,8 +28,12 @@ real Store/AddonClient/StremioAPI class is never `None`), so a
 monkeypatched fake is honoured without triggering a redundant real
 import.
 """
+import threading
+
 from lib.ui.compat import addon_profile_dir
 
+#: Guards the lazy singletons: worker threads can make the first call together.
+_LOCK = threading.Lock()
 _STORE = None
 _CLIENT = None
 _API = None
@@ -66,19 +70,25 @@ def _resolve_stremio_api():
 def get_store():
     global _STORE
     if _STORE is None:
-        _STORE = _resolve_store()(addon_profile_dir())
+        with _LOCK:
+            if _STORE is None:
+                _STORE = _resolve_store()(addon_profile_dir())
     return _STORE
 
 
 def get_client():
     global _CLIENT
     if _CLIENT is None:
-        _CLIENT = _resolve_addon_client()()
+        with _LOCK:
+            if _CLIENT is None:
+                _CLIENT = _resolve_addon_client()()
     return _CLIENT
 
 
 def get_api():
     global _API
     if _API is None:
-        _API = _resolve_stremio_api()()
+        with _LOCK:
+            if _API is None:
+                _API = _resolve_stremio_api()()
     return _API

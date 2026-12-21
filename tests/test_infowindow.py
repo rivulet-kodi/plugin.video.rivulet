@@ -1605,6 +1605,11 @@ def test_context_menu_with_select_not_focused_does_nothing(load_infowindow, monk
 # ---------------------------------------------------------------------------
 
 
+def _walk(win, pages):
+    """Run a paging walk to its end on this thread, as `_spawn_paging` would."""
+    win._paging_worker(pages, win._paging_stopped, None)
+
+
 def _drain_pages(win, ctx):
     """Deliver the Action(noop) a paging worker posts: onAction() is what
     drains the queue onto the strip on the real GUI thread."""
@@ -1623,7 +1628,7 @@ def test_paging_worker_appends_each_page_to_the_live_coverflow(load_infowindow):
         [_make_meta('tt%d' % n, 'M%d' % n) for n in range(40, 45)],
     ]
 
-    win._paging_worker(iter(pages))
+    _walk(win, iter(pages))
     _drain_pages(win, ctx)
 
     select = win.getControl(ctx.infowindow.SELECT)
@@ -1653,7 +1658,7 @@ def test_paging_appends_without_disturbing_the_focused_item(load_infowindow):
     select = win.getControl(ctx.infowindow.SELECT)
     focused_before = select.items[7]
 
-    win._paging_worker(iter([[_make_meta('tt%d' % n, 'M%d' % n) for n in range(20, 40)]]))
+    _walk(win, iter([[_make_meta('tt%d' % n, 'M%d' % n) for n in range(20, 40)]]))
     _drain_pages(win, ctx)
 
     assert select.selected_index == 7
@@ -1674,7 +1679,7 @@ def test_paging_restores_focus_after_each_of_several_pages(load_infowindow):
     select = win.getControl(ctx.infowindow.SELECT)
 
     for start in (20, 40, 60):
-        win._paging_worker(iter([[_make_meta('tt%d' % n, 'M%d' % n) for n in range(start, start + 20)]]))
+        _walk(win, iter([[_make_meta('tt%d' % n, 'M%d' % n) for n in range(start, start + 20)]]))
         _drain_pages(win, ctx)
         assert select.selected_index == 12
 
@@ -1690,7 +1695,7 @@ def test_paging_leaves_the_cursor_alone_when_focus_is_on_the_first_item(load_inf
     )
     select = win.getControl(ctx.infowindow.SELECT)
 
-    win._paging_worker(iter([[_make_meta('tt%d' % n, 'M%d' % n) for n in range(20, 40)]]))
+    _walk(win, iter([[_make_meta('tt%d' % n, 'M%d' % n) for n in range(20, 40)]]))
     _drain_pages(win, ctx)
 
     assert select.selected_index == 0
@@ -1710,10 +1715,34 @@ def test_paging_worker_stops_walking_once_the_window_closed(load_infowindow):
             yield [_make_meta('tt%d' % (index + 2), 'M%d' % index)]
 
     win.close()
-    win._paging_worker(_pages())
+    _walk(win, _pages())
 
     assert consumed == [0]  # the first page was already in flight; no more follow
-    assert win._pending_pages == []
+    # That page is kept: a forced close reopens the window and resumes.
+    assert [meta['id'] for meta in win._pending_pages[0]] == ['tt2']
+
+
+def test_a_reopen_after_a_forced_close_resumes_the_paging_walk(load_infowindow):
+    """Playback force-closes the coverflow and `doModal()` reopens it: the
+    walk must go on from where it stopped, losing no page, and the strip
+    must come back on the title the user left."""
+    ctx = load_infowindow()
+    win = _showcase_window(ctx, [_make_meta('tt%d' % n, 'M%d' % n) for n in range(3)])
+    win.getControl(ctx.infowindow.SELECT).selectItem(2)
+    win.onAction(__import__('xbmcgui').Action(0))
+    pages = iter([[_make_meta('tt10', 'Ten')], [_make_meta('tt11', 'Eleven')]])
+    win._more_pages = pages
+    win.close()  # the forced close
+    _walk(win, pages)  # the in-flight page lands, the old walker leaves
+    assert [meta['id'] for meta in win._pending_pages[0]] == ['tt10']
+
+    win._reset_for_reopen()
+    win._paging_thread.join()
+    win.onInit()
+    _drain_pages(win, ctx)
+
+    assert [meta['id'] for meta in win.metas] == ['tt0', 'tt1', 'tt2', 'tt10', 'tt11']
+    assert win.getControl(ctx.infowindow.SELECT).selected_index == 2
 
 
 def test_paging_worker_survives_a_failing_page_walk(load_infowindow):
@@ -1727,7 +1756,7 @@ def test_paging_worker_survives_a_failing_page_walk(load_infowindow):
         yield [_make_meta('tt2', 'Two')]
         raise RuntimeError('addon blew up mid-walk')
 
-    win._paging_worker(_pages())  # must not raise
+    _walk(win, _pages())  # must not raise
     _drain_pages(win, ctx)
 
     # The page that landed before the failure is kept and rendered.
@@ -1739,7 +1768,7 @@ def test_paging_worker_skips_empty_pages(load_infowindow):
     ctx = load_infowindow()
     win = _showcase_window(ctx, [_make_meta('tt1', 'One')])
 
-    win._paging_worker(iter([[], [_make_meta('tt2', 'Two')], []]))
+    _walk(win, iter([[], [_make_meta('tt2', 'Two')], []]))
     _drain_pages(win, ctx)
 
     assert [meta['id'] for meta in win.metas] == ['tt1', 'tt2']
@@ -1753,7 +1782,7 @@ def test_start_without_more_pages_spawns_no_paging_worker(load_infowindow, monke
     spawned = []
     monkeypatch.setattr(
         ctx.infowindow.ShowcaseWindow, '_spawn_paging',
-        lambda self, more: spawned.append(more),
+        lambda self: spawned.append(self._more_pages),
     )
     monkeypatch.setattr(ctx.infowindow.ShowcaseWindow, 'doModal', lambda self: None)
 
@@ -1768,7 +1797,7 @@ def test_start_with_more_pages_spawns_the_paging_worker(load_infowindow, monkeyp
     spawned = []
     monkeypatch.setattr(
         ctx.infowindow.ShowcaseWindow, '_spawn_paging',
-        lambda self, more: spawned.append(more),
+        lambda self: spawned.append(self._more_pages),
     )
     monkeypatch.setattr(ctx.infowindow.ShowcaseWindow, 'doModal', lambda self: None)
     pages = iter([[_make_meta('tt2', 'Two')]])

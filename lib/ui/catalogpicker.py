@@ -7,6 +7,8 @@ drops the ones this UI can never open, and `open_single_catalog()` opens one
 in the coverflow (`lib.ui.infowindow`), whose title picks go on to
 `lib.ui.detailwindow`.
 """
+import threading
+
 from lib.stremio.addons import (
     AddonError,
     addon_error_detail,
@@ -103,8 +105,12 @@ def open_single_catalog(transport_url, manifest, catalog, extra=None, meta_filte
     # (see ShowcaseWindow.start), because the pages are serial and an
     # addon serving 20 at a time would otherwise hold a 400-title
     # list behind a spinner for a minute before showing anything.
+    # Set once the coverflow is gone, so the paging worker's page-cap toast
+    # (raised on its thread) is dropped instead of landing on another screen.
+    coverflow_closed = threading.Event()
     pages = iter_catalog_pages(
         transport_url, ctype, catalog.get('id'), extra=extra, catalog=catalog, manifest=manifest,
+        should_stop=coverflow_closed.is_set,
     )
     if meta_filter:
         pages = _filtered_catalog_pages(pages, meta_filter)
@@ -138,6 +144,8 @@ def open_single_catalog(transport_url, manifest, catalog, extra=None, meta_filte
         log('catalogpicker: coverflow failed to open: %s' % addon_error_detail(exc), xbmc.LOGERROR)
         notify(L(30032))
         return False
+    finally:
+        coverflow_closed.set()
     if not selected:
         return False
 
