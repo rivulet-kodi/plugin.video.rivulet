@@ -4,6 +4,10 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.50.4
+
+- Comes with rivulet-engine v0.37.0, installed automatically. It adds an optional disk-backed piece cache, an optional access token for the local API and Android library entry points. Kodi uses none of them, so nothing changes for you.
+
 ## v0.50.3
 
 - Fix: Stream4Me finds more streams: CB01 movies and episodes, 1337x torrents, and slower channels such as ToonItalia now show up the first time you open a title.
