@@ -90,3 +90,14 @@ def test_set_video_watched_refuses_a_partial_list_that_would_drop_a_mark():
 
 def test_set_video_watched_with_no_stored_bitmap_starts_a_fresh_field():
     assert watched_video_ids(set_video_watched(None, IDS, 'tt1:1:2', True), IDS) == {'tt1:1:2'}
+
+
+def test_non_ascii_digit_or_absurd_anchor_length_is_a_bitfield_error():
+    import pytest
+
+    from lib.stremio.watchedbitfield import BitFieldError, WatchedBitfield
+
+    ids = ['tt1:1:1', 'tt1:1:2']
+    for length in ('\u00b2', '99999999999'):
+        with pytest.raises(BitFieldError):
+            WatchedBitfield.construct_and_resize('tt1:1:1:%s:eJwDAAAAAAE=' % length, ids)

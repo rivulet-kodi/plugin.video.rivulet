@@ -284,3 +284,10 @@ def test_manifest_non_dict_behavior_hints_is_ignored():
 def test_non_dict_manifest_is_not_adult():
     assert is_adult_manifest(None) is False
     assert is_adult_manifest('not a dict') is False
+
+
+def test_underscore_separated_marker_ids_are_adult_without_false_positives():
+    assert is_adult_meta({'id': 'adult_movies'}) is True
+    assert is_adult_meta({'id': 'xxx_top'}) is True
+    assert is_adult_meta({'id': 'analyze_that'}) is False
+    assert is_adult_meta({'id': 'adulthood'}) is False

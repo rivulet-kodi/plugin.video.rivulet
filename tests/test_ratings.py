@@ -615,7 +615,7 @@ def test_a_failed_write_leaves_no_temp_file(tmp_path, monkeypatch):
     monkeypatch.setattr(os, 'replace', _refuse)
     with pytest.raises(OSError):
         cache.store('tt0000001', {'imdbRating': '7.0'})
-    assert os.listdir(str(tmp_path)) == []
+    assert os.listdir(str(tmp_path)) == ['ratings.json.secret']
 
 
 def test_a_temp_file_already_gone_is_not_an_error(tmp_path, monkeypatch):
@@ -692,3 +692,16 @@ def test_lookup_is_not_blocked_by_a_slow_cache_write(tmp_path, monkeypatch):
         release.set()
         writer.join(5)
     assert cache.lookup('tt0000002') is not None
+
+
+def test_ratings_cache_key_token_is_not_a_plain_hash_of_the_keys(tmp_path):
+    import hashlib
+    import json
+
+    path = tmp_path / 'ratings.json'
+    cache = RatingsCache(str(path), keys=('abcd1234', ''))
+    cache.store('tt0111161', {'imdb': '9.3'})
+    plain = hashlib.sha256(json.dumps(('v3', 'abcd1234', '')).encode('utf-8')).hexdigest()
+    assert plain not in path.read_text()
+    assert RatingsCache(str(path), keys=('abcd1234', '')).lookup('tt0111161') is not None
+    assert RatingsCache(str(path), keys=('other', '')).lookup('tt0111161') is None

@@ -2060,3 +2060,20 @@ def test_sync_pushes_when_profile_can_manage_addons_or_flag_absent(load_views):
         views.sync_addons_now()
 
         assert len(api.addon_collection_set_calls) == 1
+
+
+def test_sync_addons_now_never_pushes_local_builtin_or_offline_entries(load_views):
+    ctx = load_views()
+    views = ctx.views
+    auth = {'authKey': 'abc123'}
+    keep = {'transportUrl': 'https://a.example/manifest.json', 'flags': {'protected': True}}
+    local = {'transportUrl': 'http://127.0.0.1:11470/iptv/manifest.json', 'flags': {'builtin': 'iptv'}}
+    offline = {'transportUrl': 'http://127.0.0.1:1/manifest.json', 'flags': {'offline': True}}
+    store = FakeStore(addons=[keep, local, offline], auth=auth)
+    api = FakeStremioAPI()
+    _wire_data_layer(views, store, FakeAddonClient())
+    _wire_api(views, api)
+
+    views.sync_addons_now()
+
+    assert api.addon_collection_set_calls == [(auth['authKey'], [keep])]

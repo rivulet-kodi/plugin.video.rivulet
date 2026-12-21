@@ -17,6 +17,7 @@ No xbmc import. The 24-hour cache is a JSON file the caller points at.
 """
 
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -418,6 +419,26 @@ def fetch_scores(imdb_id, omdb_key='', mdblist_key='', get=None, timeout=_TIMEOU
     return Scores(scores, providers)
 
 
+def _install_secret(cache_path):
+    """The random secret next to `cache_path` (created on first use)."""
+    secret_path = cache_path + '.secret'
+    try:
+        with open(secret_path, 'rb') as handle:
+            secret = handle.read()
+        if len(secret) >= 16:
+            return secret
+    except OSError:
+        pass
+    secret = os.urandom(32)
+    directory = os.path.dirname(secret_path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    descriptor = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, 'wb') as handle:
+        handle.write(secret)
+    return secret
+
+
 def _atomic_write(path, payload):
     jsonfile.write_json(path, payload, '.tmp-ratings-')
 
@@ -456,7 +477,11 @@ class RatingsCache:
         # Entries with older tokens remain
         # readable for eviction, and raw keys never enter the JSON file.
         configured = tuple((key or '').strip() for key in keys)
-        self._key_token = hashlib.sha256(json.dumps(('v3',) + configured).encode('utf-8')).hexdigest()
+        # HMAC under a random per-install secret kept in a separate file, so
+        # ratings.json alone never lets a short API key be brute-forced.
+        self._key_token = hmac.new(
+            _install_secret(path), json.dumps(('v3',) + configured).encode('utf-8'), hashlib.sha256
+        ).hexdigest()
         self._clock = clock or time.time
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()

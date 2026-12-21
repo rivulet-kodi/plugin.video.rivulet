@@ -138,6 +138,9 @@ def build_resource_url(base, resource, rtype, rid, extra=None):
     verbatim, e.g. when round-tripped through a plugin:// URL parameter);
     when falsy, no extra path segment is appended.
     """
+    # The query belongs after the resource path, not inside it
+    # (http_transport.rs rewrites only the path part of the raw URL).
+    base, question, query = base.partition('?')
     if base.endswith(MANIFEST_SUFFIX):
         base = base[:-len(MANIFEST_SUFFIX)]
     else:
@@ -154,7 +157,7 @@ def build_resource_url(base, resource, rtype, rid, extra=None):
         if extra_segment:
             segments.append(extra_segment)
 
-    return '%s/%s.json' % (base, '/'.join(segments))
+    return '%s/%s.json%s%s' % (base, '/'.join(segments), question, query)
 
 
 class AddonError(Exception):
@@ -231,6 +234,10 @@ def _is_local_host(hostname):
         addr = ipaddress.ip_address(hostname)
     except ValueError:
         return False
+    # Python < 3.13 lists ::ffff:0:0/96 as private wholesale, which would
+    # let a public IPv4 through; judge the embedded IPv4 address instead.
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return addr.is_loopback or addr.is_private or addr.is_link_local
 
 
@@ -345,6 +352,7 @@ def get_validated(session, url, timeout, stream=False):
     `requests` errors propagate for the caller's own handling.
     """
     url = validate_transport_url(url)
+    origin_is_local = _is_local_host((urlsplit(url).hostname or '').lower())
     for _ in range(_MAX_REDIRECTS + 1):
         resp = session.get(url, timeout=timeout, stream=stream, allow_redirects=False)
         if resp.status_code not in _REDIRECT_STATUSES:
@@ -355,6 +363,10 @@ def get_validated(session, url, timeout, stream=False):
             raise AddonError('addon redirect without a target', category='bad redirect')
         try:
             url = validate_transport_url(urljoin(url, location))
+            # A public addon must not bounce the device into the local
+            # engine or LAN (blind GET against e.g. /{infohash}/remove).
+            if not origin_is_local and _is_local_host((urlsplit(url).hostname or '').lower()):
+                raise AddonError('redirect to local host')
         except AddonError:
             raise AddonError('addon redirected to a disallowed URL', category='bad redirect')
     raise AddonError('too many addon redirects', category='bad redirect')

@@ -96,3 +96,12 @@ def test_live_items_are_never_pulled_for_new_episodes():
     ]
     assert lastvideos.pull_ids(entries) == [('tt1', 'series')]
     assert lastvideos.should_pull(_series('tv1', type='tv')) is False
+
+
+def test_release_and_last_watch_offsets_are_converted_to_utc():
+    video = {'id': 'tt1:1:1', 'released': '2026-10-05T01:30:00+02:00'}
+    assert lastvideos.reduce_metas([{'id': 'tt1', 'videos': [video]}]) == {
+        'tt1': [['tt1:1:1', '2026-10-04T23:30:00Z']]}
+    pairs = [['tt1:1:1', '2026-10-04T23:30:00Z']]
+    entry = _series('tt1', last='2026-10-04T23:00:00-00:30')  # == 23:30Z
+    assert lastvideos.new_videos(entry, pairs, '2026-11-03T00:00:00Z') == []

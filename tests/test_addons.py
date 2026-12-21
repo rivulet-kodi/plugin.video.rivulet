@@ -1235,3 +1235,39 @@ def test_get_field_drops_non_dict_list_items_like_vec_skip_error():
         responses=[_json_response({"metas": [{"id": "a"}, "junk", None, 3, {"id": "b"}]})]
     )
     assert client._get_field(MANIFEST_URL, "metas", "list") == [{"id": "a"}, {"id": "b"}]
+
+
+def test_redirect_from_public_host_to_loopback_is_refused():
+    """A public addon must not steer the device at the local engine."""
+    client = AddonClient()
+    client.session = FakeSession(
+        responses=[FakeResponse(status_code=302, headers={"Location": "http://127.0.0.1:11470/abc/remove"})]
+    )
+    with pytest.raises(AddonError):
+        client.manifest(MANIFEST_URL)
+    assert len(client.session.calls) == 1
+
+
+def test_redirect_between_local_hosts_is_followed():
+    client = AddonClient()
+    client.session = FakeSession(
+        responses=[
+            FakeResponse(status_code=302, headers={"Location": "http://127.0.0.1:2/manifest.json"}),
+            _json_response({"id": "org.local"}),
+        ]
+    )
+    assert client.manifest("http://localhost:1/manifest.json") == {"id": "org.local"}
+
+
+def test_build_resource_url_keeps_the_transport_query_after_the_path():
+    assert (
+        build_resource_url("https://h/manifest.json?x=1", "catalog", "movie", "top")
+        == "https://h/catalog/movie/top.json?x=1"
+    )
+    assert build_resource_url("https://h/a/?x=1", "meta", "movie", "tt1") == "https://h/a/meta/movie/tt1.json?x=1"
+
+
+def test_ipv4_mapped_public_address_is_not_local():
+    with pytest.raises(AddonError):
+        validate_transport_url("http://[::ffff:8.8.8.8]/manifest.json")
+    validate_transport_url("http://[::ffff:192.168.1.5]/manifest.json")

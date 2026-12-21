@@ -1762,3 +1762,33 @@ def test_library_cache_clear_deletes_the_file(tmp_path):
     store.clear_library_cache()
     store.clear_library_cache()  # already gone: no error
     assert store.get_library_cache() == []
+
+
+def test_merge_remote_progress_and_set_progress_do_not_lose_each_others_writes(tmp_path):
+    """A sample recorded while a library pull is between its load and its
+    write must survive (and so must the pulled entry)."""
+    import threading
+
+    store = make_store(tmp_path)
+    started = []
+    original = store._load_progress_for_update
+
+    def load_then_let_a_player_sample_race():
+        progress = original()
+        if not started:
+            thread = threading.Thread(
+                target=store.set_progress,
+                args=("movie", "tt2", None, 1, 2, "2099-01-01T00:00:00Z"))
+            started.append(thread)
+            thread.start()
+            thread.join(0.3)  # gives an unlocked sampler time to load the stale file
+        return progress
+
+    store._load_progress_for_update = load_then_let_a_player_sample_race
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    store.merge_remote_progress([
+        {"type": "movie", "id": "tt1", "video_id": None, "position_ms": 5, "duration_ms": 9, "updated_at": now},
+    ])
+    started[0].join()
+    assert store.get_progress("movie", "tt1") is not None
+    assert store.get_progress("movie", "tt2") is not None
