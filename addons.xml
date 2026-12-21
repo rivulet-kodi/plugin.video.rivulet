@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<addons><addon id="plugin.video.rivulet" name="Rivulet" version="0.50.3" provider-name="M0RF30">
+<addons><addon id="plugin.video.rivulet" name="Rivulet" version="0.50.4" provider-name="M0RF30">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
@@ -12,8 +12,8 @@
     <summary lang="en_GB">Rivulet: watch Stremio-protocol catalogs, addons and streams in Kodi</summary>
     <description lang="en_GB">Rivulet is a Kodi client for the Stremio addon protocol: browse and search catalogs by type, install community Stremio addons from a manifest URL, resolve streams and play them back through an embedded or remote rivulet-engine streaming server, and optionally sync your addon collection with your Stremio account.</description>
     <disclaimer lang="en_GB">This addon does not host, index or provide any media content. It is a client for third-party Stremio addons that you install yourself.</disclaimer>
-    <news>v0.50.3:
-- Fix: Stream4Me finds more streams: CB01 movies and episodes, 1337x torrents, and slower channels such as ToonItalia now show up the first time you open a title.</news>
+    <news>v0.50.4:
+- Comes with rivulet-engine v0.37.0, installed automatically. It adds an optional disk-backed piece cache, an optional access token for the local API and Android library entry points. Kodi uses none of them, so nothing changes for you.</news>
     <platform>all</platform>
     <license>MIT AND GPL-3.0-only</license>
     <website>https://github.com/rivulet-kodi/plugin.video.rivulet</website>
