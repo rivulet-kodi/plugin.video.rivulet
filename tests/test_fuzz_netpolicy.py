@@ -6,7 +6,7 @@ may be steered at a host, so the properties are about *spellings*: the same
 address written in every form the resolver accepts must get the same verdict.
 """
 import ipaddress
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from hypothesis import example, given
 from hypothesis import strategies as st
@@ -132,7 +132,9 @@ def _case(key, flips):
 def test_secret_query_value_never_survives_redaction(secret, key, flips, others, position, encode_key):
     name = _case(key, flips)
     if encode_key:
-        name = quote(name[0], safe='') + name[1:]
+        # `quote()` leaves ASCII letters alone, so escape explicitly:
+        # `%74oken=` must still be recognised as `token=`.
+        name = f'%{ord(name[0]):02X}' + name[1:]
     pairs = ['%s=%s' % pair for pair in others]
     pairs.insert(min(position, len(pairs)), '%s=%s' % (name, secret))
     url = 'http://host.example/path?' + '&'.join(pairs)
