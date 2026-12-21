@@ -4,6 +4,12 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.50.6
+
+- Fix: ftp, archive and NZB streams whose name contains an emoji now reach the engine intact.
+- Fix: plain http to some public domains (such as 3.de) is no longer treated as a local address, and logos hosted there load again.
+- Fix: a malformed IMDb id or a minimum date in the library no longer causes errors.
+
 ## v0.50.5
 
 - Fix: pressing Back on "Resume playback?" now cancels instead of starting from the beginning and losing your position.
