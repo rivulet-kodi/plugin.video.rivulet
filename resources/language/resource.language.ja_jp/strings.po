@@ -1685,8 +1685,8 @@ msgid "Use credits for next episode and watched status"
 msgstr "次のエピソードと視聴済みの判定にクレジットを使う"
 
 msgctxt "#30691"
-msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
-msgstr "イントロ、あらすじ、クレジットの再生中に「イントロをスキップ」「あらすじをスキップ」「クレジットをスキップ」ボタンを表示します。時間はコミュニティデータベースの SkipDB と IntroDB から取得し、送信するのは作品の IMDb ID と動画の長さだけです。"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "イントロ、あらすじ、クレジットの再生中に「イントロをスキップ」「あらすじをスキップ」「クレジットをスキップ」ボタンを表示します。時間はコミュニティデータベースの SkipDB と IntroDB から取得します。照会のため、作品の IMDb ID と、エピソードの場合はシーズン番号とエピソード番号を両方に送信します（動画の長さは SkipDB のみ）。"
 
 msgctxt "#30692"
 msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."

@@ -770,6 +770,18 @@ def is_context_stale(started_at, now, max_age_seconds=MAX_STARTUP_AGE_SECONDS):
     return (now - parsed).total_seconds() > max_age_seconds
 
 
+def _context_outro_ms(context):
+    """The credits start (ms) the add-on process put in the now-playing
+    `context` (`lib.outrobinge`; only a trusted one, see
+    `lib.skipsegments.trusted_outro_start_ms`), or None. It is bound to
+    that playback by living in its context: the add-on replaces the whole
+    context for the next video."""
+    value = context.get("outro_start_ms")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 24 * 3600 * 1000:
+        return None
+    return int(value)
+
+
 def _context_key(context):
     """Stable identity for a now-playing context dict -- lets
     `_RivuletPlayer.sample_if_playing` tell whether it is looking at the
@@ -833,6 +845,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             self._last_pushed_at = None
             self._last_local_write_at = None
             self._accepted_key = None
+            self._accepted_context = None
             #: `(context_key, position_ms, duration_ms)` of the newest
             #: successful live read. Kodi's `xbmc.Player.getTime()` raises
             #: `RuntimeError("Kodi is not playing any media file")` once
@@ -881,6 +894,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 store.set_resume_offset_ms(None)
                 return
             self._accepted_key = _context_key(context)
+            self._accepted_context = context
             self._last_local_write_at = None
             self._last_sample = None
             self._push_mark = _PersistedMark(now)
@@ -942,15 +956,19 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             if skip is not None:
                 skip.end()
 
-        def _skip_tick(self):
+        def _skip_tick(self, context):
             if skip is None or not skip.active():
                 return
+            try:
+                fullscreen = bool(xbmc_module.getCondVisibility("Window.IsActive(fullscreenvideo)"))
+            except Exception:  # noqa: BLE001 - unknown -> no button; a skip never matters more than playback
+                fullscreen = False
             try:
                 position_s = self.getTime()
             except Exception as exc:  # noqa: BLE001 - a failed read only skips one tick
                 log_fn(xbmc_module.LOGDEBUG, "skip position read failed: %r" % (exc,))
                 return
-            skip.tick(position_s, self.seekTime)
+            skip.tick(position_s, self.seekTime, context.get("outro_countdown") is True, fullscreen)
 
         def _remember_sample(self, context=None, position_ms=None):
             """Refresh `_last_sample` (memory only: no local write, no push)
@@ -1008,9 +1026,15 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             # still swept by the age check in onAVStarted/sample_if_playing.
             context = store.get_now_playing()
             accepted = context is not None and _context_key(context) == self._accepted_key
-            if accepted:
+            # The add-on writes the next episode's context right after it
+            # stopped this one at the credits, which can be before this
+            # callback arrives: the finished episode still gets its final
+            # push (and watched mark) from the copy taken while it played.
+            final_context = context if accepted else (
+                self._accepted_context if self._accepted_key is not None else None)
+            if final_context is not None:
                 try:
-                    self._flush(context, final=True, failed=failed)
+                    self._flush(final_context, final=True, failed=failed)
                 except Exception as exc:  # noqa: BLE001 - final flush is best-effort; cleanup below is unconditional
                     log_fn(xbmc_module.LOGWARNING, "final flush failed: %r" % (exc,))
             owns_context = accepted or (failed and self._accepted_key is None)
@@ -1027,9 +1051,10 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                     owns_context = not self.isPlaying()
                 except Exception:  # noqa: BLE001 - unknown -> keep the context; the age check still sweeps it
                     owns_context = False
-            if skip is not None:
+            if skip is not None and self._accepted_key is not None:
                 skip.end()
             self._accepted_key = None
+            self._accepted_context = None
             self._last_sample = None
             self._last_local_write_at = None
             self._push_mark = None
@@ -1071,7 +1096,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                     store.set_now_playing(None)
                     store.set_resume_offset_ms(None)
                 return
-            self._skip_tick()
+            self._accepted_context = context
+            self._skip_tick(context)
             self._flush(context, final=False)
 
         def _flush(self, context, final, failed=False):
@@ -1179,7 +1205,9 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             whether the playback progressed and failed (the credits advance
             of `item_state_update`)."""
             now = datetime.datetime.now(datetime.timezone.utc)
-            outro_start_ms = skip.outro_start_ms() if skip is not None else None
+            outro_start_ms = _context_outro_ms(context)
+            if outro_start_ms is None and skip is not None:
+                outro_start_ms = skip.outro_start_ms()
             job = (context, position_ms, duration_ms, now, self._push_mark, final, self._progressed, failed,
                    outro_start_ms)
             with self._push_lock:

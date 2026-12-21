@@ -147,7 +147,7 @@ def test_merge_disagreement_over_ten_seconds_on_either_end():
     a = _seg('intro', 10000, 70000, quality=sk.QUALITY_AGNOSTIC)
     near = _seg('intro', 20000, 80000, sk.SOURCE_INTRODB, sk.QUALITY_UNVERIFIED)  # exactly 10 s: agrees
     far_end = _seg('intro', 10000, 80001, sk.SOURCE_INTRODB, sk.QUALITY_UNVERIFIED)
-    assert _merge({'intro': a}, {'intro': near}, duration=0) == {'intro': a}
+    assert _merge({'intro': a}, {'intro': near}, duration=0) == {'intro': a._replace(quality='corroborated')}
     assert _merge({'intro': a}, {'intro': far_end}, duration=0) == {}
 
 
@@ -212,3 +212,31 @@ def test_outro_start_ms():
 ])
 def test_identity_from_context(context, expected):
     assert sk.identity_from_context(context) == expected
+
+
+def test_agreement_corroborates_an_unmatched_skipdb_segment_only():
+    agnostic = _seg('outro', DUR - 300000, DUR - 10000, quality=sk.QUALITY_AGNOSTIC)
+    exact = _seg('outro', DUR - 300000, DUR - 10000)
+    close = _seg('outro', DUR - 298000, DUR - 12000, sk.SOURCE_INTRODB, sk.QUALITY_UNVERIFIED)
+    assert _merge({'outro': agnostic}, {'outro': close})['outro'].quality == 'corroborated'
+    assert _merge({'outro': exact}, {'outro': close})['outro'].quality == 'exact'
+    assert sk.trusted_outro_start_ms(_merge({}, {'outro': close})) is None          # IntroDB alone
+    assert sk.trusted_outro_start_ms(_merge({'outro': agnostic}, {})) is None       # unmatched SkipDB alone
+    assert sk.trusted_outro_start_ms(_merge({'outro': agnostic}, {'outro': close})) == agnostic.start_ms
+    assert sk.trusted_outro_start_ms(_merge({'outro': exact}, {})) == exact.start_ms
+    assert sk.trusted_outro_start_ms({}) is None and sk.trusted_outro_start_ms(None) is None
+
+
+def test_outro_start_boundary_is_exactly_sixty_percent():
+    start = int(DUR * 0.6)
+    end = start + 600000
+    assert sk.validate(_seg('outro', start, end), DUR) is True
+    assert sk.validate(_seg('outro', start - 1, end), DUR) is False
+
+
+def test_post_credits_not_after_the_outro_start_is_dropped_and_leaves_the_outro_alone():
+    outro = _seg('outro', DUR - 300000, DUR, sk.SOURCE_INTRODB, sk.QUALITY_UNVERIFIED)
+    for start in (DUR - 300000, DUR - 200000 - 100000 - 1000):
+        post = _seg('post_credits', start, DUR, sk.SOURCE_INTRODB, sk.QUALITY_UNVERIFIED)
+        got = _merge({}, {'outro': outro, 'post_credits': post}, movie=True)
+        assert got == {'outro': outro}

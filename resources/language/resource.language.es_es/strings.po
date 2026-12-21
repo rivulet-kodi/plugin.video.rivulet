@@ -1685,8 +1685,8 @@ msgid "Use credits for next episode and watched status"
 msgstr "Usar los créditos para el siguiente episodio y el estado de visto"
 
 msgctxt "#30691"
-msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
-msgstr "Muestra un botón «Saltar intro», «Saltar resumen» o «Saltar créditos» mientras suceden. Los tiempos proceden de las bases de datos comunitarias SkipDB e IntroDB; solo se les envían el id de IMDb del título y la duración del vídeo."
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Muestra un botón «Saltar intro», «Saltar resumen» o «Saltar créditos» mientras suceden. Los tiempos proceden de las bases de datos comunitarias SkipDB e IntroDB. Para consultarlas, se envía a ambas el id de IMDb del título y, en un episodio, la temporada y el número de episodio (la duración del vídeo solo a SkipDB)."
 
 msgctxt "#30692"
 msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."

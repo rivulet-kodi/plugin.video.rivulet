@@ -3,7 +3,7 @@
 
 """Start the next-episode countdown when the credits start, not when the
 file ends (pure Python, no ``xbmc*`` imports; the lookup, the stream
-preparation and the countdown dialog are injected).
+preparation, the countdown dialog and the context publishing are injected).
 
 Without a known outro, binge-watching is unchanged: the countdown opens
 after the episode has played through (`streamswindow._try_binge_watch`).
@@ -12,12 +12,26 @@ position - opens it over the playing video once the position reaches the
 credits' start and, if the viewer lets it run out (or presses OK, "play
 now"), tells the wait to stop the player and move on to the next episode.
 Backing out of the countdown leaves the video playing and the usual
-countdown after its natural end exactly as before.
+countdown after its natural end exactly as before. A viewer who stops the
+video, during the countdown or while the next episode is still being
+prepared, gets no next episode: a stop is a stop.
 
-Everything that could make this worse than not having it falls back to the
-old behaviour: no segment lookup answer, no valid outro, credits too close
-to the end for the countdown to fit, a next episode whose streams cannot
-be prepared.
+The next episode's streams are fetched silently (no spinner over the
+video) on a background thread as soon as the credits' start is known,
+well before they begin. The countdown only ever consumes a finished
+result: when the fetch is not done by the credits' start, or found nothing
+playable, nothing happens and the old end-of-file countdown applies.
+
+The service must know two things the plugin process learns, through
+`publish(fields)` (they land in the now-playing context, which is replaced
+wholesale for the next video, so they cannot leak across playbacks):
+
+* ``outro_start_ms``: the credits' start, only when trusted
+  (`skipsegments.trusted_outro_start_ms`): what marks the episode watched.
+* ``outro_countdown``: True once a countdown is certain to run (the
+  streams are ready before the credits start), False when it was
+  declined; the service shows its "Skip credits" button unless this is
+  True.
 
 The lookup is this process' own (`lib.stremio.skipproviders.lookup`): the
 add-on's plugin process and the background service are separate Python
@@ -43,17 +57,19 @@ def _spawn_thread(target):
 
 
 class OutroBinge:
-    def __init__(self, identity, candidate, countdown_seconds, prepare, countdown, label,
+    def __init__(self, identity, candidate, countdown_seconds, prepare, countdown, label, publish,
                  lookup=skipproviders.lookup, spawn=_spawn_thread, log=None):
         """`identity` is `lib.skipsegments.identity_from_context`'s tuple for
         the episode being played, `candidate` the next episode (a Stremio
-        video dict). `prepare(candidate)` returns whatever the chain needs
-        to play it (None when it cannot); `countdown(label, seconds)` is
-        `streamswindow._binge_countdown`'s True/None/False contract; `label`
-        names the candidate in it."""
+        video dict). `prepare(candidate, should_stop)` fetches silently
+        whatever the chain needs to play it (None when it cannot);
+        `countdown(label, seconds, should_stop)` is
+        `streamswindow._binge_countdown`'s True/None/False contract (None
+        when `should_stop()` fires); `label` names the candidate in it;
+        `publish(fields)` merges fields into the now-playing context."""
         self.identity = identity
         self.candidate = candidate
-        #: What `prepare` returned; set once the countdown was confirmed.
+        #: What `prepare` returned; kept only while a hand-off may use it.
         self.prepared = None
         #: True once the viewer let the countdown run out (or skipped it).
         self.confirmed = False
@@ -61,52 +77,114 @@ class OutroBinge:
         self._prepare = prepare
         self._countdown = countdown
         self._label = label
+        self._publish = publish
         self._lookup = lookup
         self._spawn = spawn
         self._log = log or (lambda message: None)
+        self._cancel = threading.Event()
         self._started = False
         self._segments = None
+        self._start_ms = None
+        self._fetched = False
+        self._armed = False
         self._finished = False
 
-    def tick(self, position_s, total_s):
+    def close(self):
+        """Playback is over: abandon any fetch still running."""
+        self._cancel.set()
+
+    def tick(self, position_s, total_s, still_playing=lambda: True):
         """One playback sample (seconds). Returns `HANDOFF` when the
         countdown was confirmed (the wait stops the player), `ABORT` when
-        Kodi is shutting down, else None."""
+        Kodi is shutting down, else None. `still_playing()` says whether
+        the player still plays (False after a user stop)."""
         if self._finished:
             return None
+        if not still_playing():
+            self._finish()
+            return None
         try:
-            return self._step(position_s, total_s)
+            return self._step(position_s, total_s, still_playing)
         except Exception as exc:  # noqa: BLE001 - the outro countdown is a convenience; any failure keeps the old behaviour
             self._log('outro countdown failed: %r' % (exc,))
-            self._finished = True
+            self._finish()
             return None
 
-    def _step(self, position_s, total_s):
+    def _finish(self):
+        """No (further) countdown for this playback; withdraws a promise
+        already published so the service's button is not suppressed."""
+        self._finished = True
+        self.prepared = None
+        self._cancel.set()
+        if self._armed:
+            self._armed = False
+            self._publish({'outro_countdown': False})
+
+    def _step(self, position_s, total_s, still_playing):
         if not self._started:
             self._started = True
             self._spawn(lambda: self._look_up(int(total_s)))
             return None
-        segments = self._segments
-        if segments is None:
+        if self._segments is None:
             return None
-        start_ms = skipsegments.outro_start_ms(segments)
-        if start_ms is None or total_s - start_ms / 1000.0 < self._seconds + FIT_MARGIN_S:
-            self._finished = True
+        if self._start_ms is None:
+            return self._plan(position_s, total_s)
+        if position_s * 1000 < self._start_ms:
+            self._arm_when_ready()
             return None
-        if position_s * 1000 < start_ms:
+        # At or past the credits' start.
+        if not self._armed or total_s - position_s < self._seconds + FIT_MARGIN_S:
+            self._finish()
             return None
-        self._finished = True
-        self.prepared = self._prepare(self.candidate)
+        return self._run_countdown(still_playing)
+
+    def _plan(self, position_s, total_s):
+        """The lookup answered: decide whether a countdown is possible and
+        start fetching the next episode."""
+        start_ms = skipsegments.outro_start_ms(self._segments)
+        if start_ms is None or position_s * 1000 >= start_ms \
+                or total_s - start_ms / 1000.0 < self._seconds + FIT_MARGIN_S:
+            self._finish()
+            return None
+        self._start_ms = start_ms
+        trusted = skipsegments.trusted_outro_start_ms(self._segments)
+        if trusted is not None:
+            self._publish({'outro_start_ms': trusted})
+        self._spawn(self._fetch)
+        return None
+
+    def _arm_when_ready(self):
+        """Promise the countdown to the service once the streams are in,
+        which is only ever before the credits start."""
+        if self._armed or not self._fetched:
+            return
         if self.prepared is None:
-            return None
-        verdict = self._countdown(self._label, self._seconds)
+            self._finish()
+            return
+        self._armed = True
+        self._publish({'outro_countdown': True})
+
+    def _run_countdown(self, still_playing):
+        self._finished = True
+        verdict = self._countdown(self._label, self._seconds, lambda: not still_playing())
         if verdict is False:
             return ABORT
-        if verdict is None:
+        if verdict is True and still_playing():
+            self.confirmed = True
+            return HANDOFF
+        self._armed = True  # so the withdrawal below is published
+        self._finish()
+        return None
+
+    def _fetch(self):
+        try:
+            self.prepared = self._prepare(self.candidate, self._cancel.is_set)
+        except Exception as exc:  # noqa: BLE001 - a fetch must never raise out of its thread
+            self._log('outro prefetch failed: %r' % (exc,))
             self.prepared = None
-            return None
-        self.confirmed = True
-        return HANDOFF
+        if self._cancel.is_set():
+            self.prepared = None
+        self._fetched = True
 
     def _look_up(self, duration_s):
         try:

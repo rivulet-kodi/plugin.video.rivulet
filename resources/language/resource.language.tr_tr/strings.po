@@ -1685,8 +1685,8 @@ msgid "Use credits for next episode and watched status"
 msgstr "Jeneriği sonraki bölüm ve izlendi durumu için kullan"
 
 msgctxt "#30691"
-msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
-msgstr "Bunlar oynarken “Girişi atla”, “Özeti atla” veya “Jeneriği atla” düğmesi gösterir. Süreler SkipDB ve IntroDB topluluk veritabanlarından gelir; onlara yalnızca yapımın IMDb kimliği ve videonun süresi gönderilir."
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Bunlar oynarken “Girişi atla”, “Özeti atla” veya “Jeneriği atla” düğmesi gösterir. Süreler SkipDB ve IntroDB topluluk veritabanlarından gelir. Sorgulamak için her ikisine de yapımın IMDb kimliği ve bölümse sezon ile bölüm numarası gönderilir (video süresi yalnızca SkipDB’ye)."
 
 msgctxt "#30692"
 msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."

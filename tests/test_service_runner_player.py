@@ -1562,8 +1562,8 @@ class _FakeSkip:
     def active(self):
         return self._active
 
-    def tick(self, position_s, seek):
-        self.calls.append(('tick', position_s))
+    def tick(self, position_s, seek, countdown_armed=False, fullscreen=True):
+        self.calls.append(('tick', position_s, countdown_armed, fullscreen))
         seek(99.0)
 
     def outro_start_ms(self):
@@ -1588,7 +1588,7 @@ def test_skip_controller_follows_the_playback_lifecycle():
         assert player.wants_fast_poll() is True
         player.close_overlay()
     assert skip.calls[0] == ('begin', 'tt1', 100.0)
-    assert ('tick', 12.0) in skip.calls
+    assert [call[:2] for call in skip.calls if call[0] == 'tick'] == [('tick', 12.0)]
     assert skip.calls[-1] == ('end',) and skip.calls.count(('end',)) >= 2
 
 
@@ -1648,3 +1648,68 @@ def test_without_a_known_credits_start_the_same_stop_is_not_finished():
         player.onPlayBackStopped()
     final = api.datastore_put_calls[-1][2][0]['state']
     assert final['video_id'] == 'tt1:1:1'
+
+
+def test_the_plugins_credits_start_marks_watched_without_the_services_own_lookup():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2', outro_start_ms=70000)
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True, skip=_FakeSkip(outro_start_ms=None)) as (env, player, _):
+        player.onAVStarted()
+        _play_through(env, player, [2.0, 68.0])
+        player.onPlayBackStopped()
+    final = api.datastore_put_calls[-1][2][0]['state']
+    assert final['video_id'] == 'tt1:1:2' and final['timeOffset'] == 1
+
+
+def test_the_contexts_credits_start_wins_over_the_services_own():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2', outro_start_ms=99000)
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True, skip=_FakeSkip(outro_start_ms=70000)) as (env, player, _):
+        player.onAVStarted()
+        _play_through(env, player, [2.0, 68.0])
+        player.onPlayBackStopped()
+    assert api.datastore_put_calls[-1][2][0]['state']['video_id'] == 'tt1:1:1'
+
+
+@pytest.mark.parametrize('bad', [True, 'x', -5, float('nan'), None, 10 ** 12])
+def test_a_malformed_context_credits_start_is_ignored(bad):
+    assert service_runner._context_outro_ms({'outro_start_ms': bad}) is None
+    assert service_runner._context_outro_ms({}) is None
+    assert service_runner._context_outro_ms({'outro_start_ms': 70000.9}) == 70000
+
+
+def test_the_countdown_promise_in_the_context_reaches_the_skip_controller():
+    context = _series_context(outro_countdown=True)
+    store = _FakeProgressStore(now_playing=context)
+    skip = _FakeSkip()
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False, skip=skip) as (env, player, _):
+        player.onAVStarted()
+        _play_through(env, player, [2.0])
+    ticks = [call for call in skip.calls if call[0] == 'tick']
+    assert ticks and ticks[-1][2] is True and isinstance(ticks[-1][3], bool)
+
+
+def test_the_finished_episode_is_flushed_when_the_next_context_is_already_written():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2', outro_start_ms=70000)
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    skip = _FakeSkip()
+    with _progress_player_env(store, api, sync_enabled=True, skip=skip) as (env, player, _):
+        player.onAVStarted()
+        _play_through(env, player, [2.0, 69.0])
+        # The hand-off: the plugin stops the player and writes the next episode's context at once.
+        store.set_now_playing(_series_context(video_id='tt1:1:2', started_at='2099-01-01T00:00:00Z'))
+        player.onPlayBackEnded()
+    final = api.datastore_put_calls[-1][2][0]['state']
+    assert final['video_id'] == 'tt1:1:2' and final['timeOffset'] == 1
+    assert store.get_now_playing()['video_id'] == 'tt1:1:2'     # the newcomer's context is untouched
+
+
+def test_a_terminal_callback_without_an_accepted_playback_leaves_the_skip_session_alone():
+    store = _FakeProgressStore(now_playing=None)
+    skip = _FakeSkip()
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False, skip=skip) as (_env, player, _):
+        player.onPlayBackStopped()
+    assert ('end',) not in skip.calls

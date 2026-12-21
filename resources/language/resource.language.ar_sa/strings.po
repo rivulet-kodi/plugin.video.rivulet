@@ -1685,8 +1685,8 @@ msgid "Use credits for next episode and watched status"
 msgstr "استخدام الشارة الختامية للحلقة التالية وحالة المشاهدة"
 
 msgctxt "#30691"
-msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
-msgstr "يعرض زر «تخطي المقدمة» أو «تخطي الملخص» أو «تخطي الشارة الختامية» أثناء عرضها. تأتي الأوقات من قاعدتي بيانات مجتمعيتين هما SkipDB وIntroDB؛ ولا يُرسل إليهما سوى معرّف IMDb للعمل ومدة الفيديو."
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "يعرض زر «تخطي المقدمة» أو «تخطي الملخص» أو «تخطي الشارة الختامية» أثناء عرضها. تأتي الأوقات من قاعدتي بيانات مجتمعيتين هما SkipDB وIntroDB. وللبحث عنها يُرسل إلى كلتيهما معرّف IMDb للعمل ورقم الموسم والحلقة إن كانت حلقة (أما مدة الفيديو فتُرسل إلى SkipDB فقط)."
 
 msgctxt "#30692"
 msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."

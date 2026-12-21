@@ -1055,6 +1055,16 @@ def _remember_resume(watcher):
 
 def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_START_TIMEOUT_SECONDS, tick=0.5,
                            outro=None):
+    """`_wait_for_playback_end_loop()`, then whatever `outro` still runs in
+    the background (its silent prefetch) is told the playback is over."""
+    try:
+        return _wait_for_playback_end_loop(player, monitor, start_timeout, tick, outro)
+    finally:
+        if outro is not None:
+            outro.close()
+
+
+def _wait_for_playback_end_loop(player, monitor, start_timeout, tick, outro):
     """Block until playback `open_streams()` just started has both begun
     and ended, so it can safely reopen the streams picker underneath
     Kodi's player instead of unwinding the whole custom-window stack.
@@ -1163,11 +1173,16 @@ def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_ST
             sample = _sample_playback_clock(player)
             last_clock = sample or last_clock
             if outro is not None and sample is not None and not handed_off:
-                verdict = outro.tick(*sample)
+                verdict = outro.tick(*sample, still_playing=player.isPlaying)
                 if verdict == outrobinge.ABORT:
                     return False, False
                 if verdict == outrobinge.HANDOFF:
-                    handed_off = _stop_for_next_episode(player, outro)
+                    # A stop pressed while the countdown ran is a stop: only a
+                    # player that still plays is stopped for the next episode.
+                    handed_off = player.isPlaying() and _stop_for_next_episode(player, outro)
+                    if not handed_off:
+                        outro.confirmed = False
+                        outro.prepared = None
             if monitor.waitForAbort(tick):
                 return False, False
             if take_ui_show_request():
@@ -1894,7 +1909,7 @@ def _binge_item_meta(show_name, video, art, poster, meta):
     return item_meta
 
 
-def _binge_countdown(label, seconds):
+def _binge_countdown(label, seconds, should_stop=None):
     """Thin wrapper around `RivuletCountdown().run()` - the documented
     seam `_try_binge_watch()` calls and the tests pin, kept even though
     it is now a one-liner. Mirrors `_wait_for_playback_end()`'s own
@@ -1907,7 +1922,10 @@ def _binge_countdown(label, seconds):
     back to reopening the picker - a deliberate "not now", not a Back
     action), or False on a `monitor.waitForAbort()` abort (Kodi
     shutting down - the caller must return False immediately, reopening
-    nothing, same as every other abort check in this module)."""
+    nothing, same as every other abort check in this module).
+
+    `should_stop` (optional, polled every tick) ends the countdown with None:
+    the credits countdown runs over a video the viewer may stop meanwhile."""
     import xbmc
 
     from lib.ui.compat import L
@@ -1921,18 +1939,41 @@ def _binge_countdown(label, seconds):
         lambda remaining: L(_BINGE_DIALOG_MESSAGE_STRING_ID) % (label, remaining),
         seconds,
         monitor=xbmc.Monitor(),
+        should_stop=should_stop,
     )
 
 
-def _prepare_next_episode(stype, candidate, meta, binge_group):
+def _fetch_stream_pairs_quietly(stype, sid, meta, should_stop):
+    """`_fetch_stream_pairs()` without the spinner, for a fetch that runs
+    while a video plays (`lib.outrobinge`): None when `should_stop()` fired
+    before every addon had answered, else the pairs. Failing addons are
+    simply absent, as in the spinner variant."""
+    addons = _stream_targets(stype, sid, meta)
+    pairs = []
+    if not addons:
+        return pairs
+    results = _start_stream_fetch_workers(stype, sid, addons)
+    consume_next = _StreamAnswerConsumer(results, len(addons), pairs, [])
+    while consume_next(should_stop) is not None:
+        pass
+    return None if should_stop() else pairs
+
+
+def _prepare_next_episode(stype, candidate, meta, binge_group, should_stop=None):
     """`(pairs, picked_info, picked_stream)` to auto-play `candidate`, or
     None when nothing playable is left: the streams of every addon, sorted,
     narrowed by the same filters the picker applies to what it shows (an
     auto-play must not pick what the user hid: an uncached torrent under
     "cached only", a CAM release, an oversized remux), then the stream the
     previous episode's `binge_group` points at. `pairs` stays the whole
-    sorted list: it is what the picker reopens with for this episode."""
-    pairs = _fetch_stream_pairs(stype, candidate.get('id'), meta)
+    sorted list: it is what the picker reopens with for this episode.
+
+    With `should_stop` the fetch is silent and abandoned (None) as soon as it
+    fires; without, it runs under the usual spinner."""
+    if should_stop is None:
+        pairs = _fetch_stream_pairs(stype, candidate.get('id'), meta)
+    else:
+        pairs = _fetch_stream_pairs_quietly(stype, candidate.get('id'), meta, should_stop)
     if not pairs:
         return None
     pairs = _sort_pairs(pairs)
@@ -1969,10 +2010,29 @@ def _new_outro_binge(stype, meta, sid, video_id, binge_group):
         identity, candidate,
         setting_int(_BINGE_COUNTDOWN_SETTING, _BINGE_COUNTDOWN_DEFAULT_SECONDS,
                     minimum=_BINGE_COUNTDOWN_MIN_SECONDS),
-        lambda cand: _prepare_next_episode(stype, cand, meta, binge_group),
+        lambda cand, should_stop: _prepare_next_episode(stype, cand, meta, binge_group, should_stop),
         _binge_countdown, _binge_label(candidate),
+        lambda fields: _publish_to_now_playing(stype, video_id, fields),
         log=lambda message: log('streamswindow: %s' % message),
     )
+
+
+def _publish_to_now_playing(stype, video_id, fields):
+    """Merge `fields` into the now-playing context, only while it still is
+    the one of `video_id` (the service reads the credits start and the
+    countdown promise from it; a context the next playback replaced is
+    left alone). Best effort."""
+    from lib.ui.compat import log
+
+    try:
+        store = get_store()
+        context = store.get_now_playing()
+        if not context or context.get('live') or context.get('type') != stype \
+                or context.get('video_id') != video_id:
+            return
+        store.set_now_playing(dict(context, **fields))
+    except Exception as exc:  # noqa: BLE001 - publishing is a convenience
+        log('streamswindow: publishing %s failed: %r' % (sorted(fields), exc))
 
 
 def _try_binge_watch(stype, meta, poster, art, video_id, played_info, outro=None):

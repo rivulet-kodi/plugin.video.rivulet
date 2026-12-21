@@ -1685,8 +1685,8 @@ msgid "Use credits for next episode and watched status"
 msgstr "Aftiteling gebruiken voor de volgende aflevering en de gezien-status"
 
 msgctxt "#30691"
-msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
-msgstr "Toont een knop ‘Intro overslaan’, ‘Terugblik overslaan’ of ‘Aftiteling overslaan’ terwijl die loopt. De tijden komen uit de communitydatabases SkipDB en IntroDB; er worden alleen de IMDb-id van de titel en de duur van de video naartoe gestuurd."
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Toont een knop ‘Intro overslaan’, ‘Terugblik overslaan’ of ‘Aftiteling overslaan’ terwijl die loopt. De tijden komen uit de communitydatabases SkipDB en IntroDB. Om ze op te zoeken worden de IMDb-id van de titel en, bij een aflevering, het seizoens- en afleveringsnummer naar beide gestuurd (de videoduur alleen naar SkipDB)."
 
 msgctxt "#30692"
 msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."

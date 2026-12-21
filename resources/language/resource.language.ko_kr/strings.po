@@ -1685,8 +1685,8 @@ msgid "Use credits for next episode and watched status"
 msgstr "다음 회차와 시청 완료 판정에 크레딧 사용"
 
 msgctxt "#30691"
-msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
-msgstr "인트로, 줄거리 요약 또는 크레딧이 재생되는 동안 \"인트로 건너뛰기\", \"줄거리 요약 건너뛰기\", \"엔딩 크레딧 건너뛰기\" 버튼을 표시합니다. 시간은 커뮤니티 데이터베이스인 SkipDB와 IntroDB에서 가져오며, 작품의 IMDb ID와 영상 길이만 전송됩니다."
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "인트로, 줄거리 요약 또는 크레딧이 재생되는 동안 \"인트로 건너뛰기\", \"줄거리 요약 건너뛰기\", \"엔딩 크레딧 건너뛰기\" 버튼을 표시합니다. 시간은 커뮤니티 데이터베이스인 SkipDB와 IntroDB에서 가져옵니다. 조회를 위해 작품의 IMDb ID와, 에피소드인 경우 시즌 및 에피소드 번호를 두 곳 모두에 전송합니다(영상 길이는 SkipDB에만 전송)."
 
 msgctxt "#30692"
 msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."

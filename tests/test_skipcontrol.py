@@ -8,7 +8,6 @@ import contextlib
 
 import pytest
 
-from lib import outrobinge
 from lib import skipcontrol as sc
 from lib.skipsegments import Segment
 from tests.kodistubs import install_kodi_stubs
@@ -76,8 +75,8 @@ class Harness:
             self.toasts.append, self.logs.append, lookup=lookup, spawn=lambda target: target())
         self.ctl.begin(context, 2700)
 
-    def tick(self, seconds):
-        self.ctl.tick(seconds, self.seeks.append)
+    def tick(self, seconds, armed=False, fullscreen=True):
+        self.ctl.tick(seconds, self.seeks.append, armed, fullscreen)
 
 
 def test_begin_looks_up_identity_and_duration():
@@ -150,10 +149,19 @@ def test_failed_auto_seek_is_logged_without_a_toast():
     assert h.toasts == [] and h.logs
 
 
-def test_credits_belong_to_the_countdown_when_a_next_episode_exists():
+def test_credits_belong_to_the_countdown_only_while_the_addon_promises_one():
     h = Harness()
-    h.tick(2510)
+    h.tick(2510, armed=True)
     assert h.overlay.labels == []
+    # The promise is withdrawn (countdown declined / did not fit): the button appears.
+    h.tick(2511, armed=False)
+    assert h.overlay.labels == [30683]
+
+
+def test_credits_button_when_no_countdown_was_ever_promised():
+    h = Harness()  # a next episode exists, but the add-on never armed a countdown
+    h.tick(2510)
+    assert h.overlay.labels == [30683]
 
 
 @pytest.mark.parametrize('context,settings', [
@@ -324,92 +332,28 @@ def test_overlay_hide_closes_and_is_idempotent(overlay_env):
     assert not overlay.take_press()
 
 
-# -- OutroBinge ---------------------------------------------------------------------
-
-CANDIDATE = {'id': 'tt0903747:5:15'}
-
-
-class OutroHarness:
-    def __init__(self, segments=None, verdict=True, prepared='ready', seconds=10):
-        self.countdowns, self.prepares = [], []
-        self.verdict = verdict
-        self.prepared = prepared
-        segments = {'outro': _s('outro', 2500000, 2680000)} if segments is None else segments
-        self.lookups = []
-
-        def lookup(*args):
-            self.lookups.append(args)
-            return segments
-
-        def prepare(candidate):
-            self.prepares.append(candidate)
-            return self.prepared
-
-        def countdown(label, secs):
-            self.countdowns.append((label, secs))
-            return self.verdict
-
-        self.binge = outrobinge.OutroBinge(
-            ('tt0903747', 5, 14), CANDIDATE, seconds, prepare, countdown, 'S05E15',
-            lookup=lookup, spawn=lambda target: target())
+def test_button_only_shows_over_fullscreen_video_and_returns_with_it():
+    h = Harness()
+    h.tick(61, fullscreen=False)
+    assert h.overlay.labels == [] and not h.overlay.open
+    h.tick(62)
+    assert h.overlay.labels == [30681] and h.overlay.open
+    h.tick(63, fullscreen=False)
+    assert not h.overlay.open
+    h.tick(64)
+    assert h.overlay.labels == [30681, 30681] and h.overlay.open
+    assert h.seeks == []
 
 
-def test_outro_countdown_opens_at_the_credits_and_hands_off_when_confirmed():
-    h = OutroHarness()
-    assert h.binge.tick(100, 2700) is None           # first tick starts the lookup, with the duration
-    assert h.lookups == [('tt0903747', 5, 14, 2700)]
-    assert h.binge.tick(2499, 2700) is None and h.countdowns == []
-    assert h.binge.tick(2500, 2700) == outrobinge.HANDOFF
-    assert h.countdowns == [('S05E15', 10)] and h.binge.confirmed and h.binge.prepared == 'ready'
-    assert h.binge.tick(2501, 2700) is None and len(h.countdowns) == 1  # once only
+def test_leaving_fullscreen_does_not_stop_auto_skip():
+    h = Harness(settings={'skip_segments_auto': True})
+    h.tick(61, fullscreen=False)
+    assert h.seeks == [120.0]
 
 
-def test_outro_countdown_back_keeps_playing_and_never_reopens():
-    h = OutroHarness(verdict=None)
-    h.binge.tick(100, 2700)
-    assert h.binge.tick(2500, 2700) is None and not h.binge.confirmed
-    assert h.binge.tick(2600, 2700) is None and len(h.countdowns) == 1
-
-
-def test_outro_countdown_abort_is_reported():
-    h = OutroHarness(verdict=False)
-    h.binge.tick(100, 2700)
-    assert h.binge.tick(2500, 2700) == outrobinge.ABORT
-
-
-@pytest.mark.parametrize('segments,total', [
-    ({}, 2700),
-    ({'intro': _s('intro', 1000, 90000)}, 2700),
-    ({'outro': _s('outro', 2500000, 2680000)}, 2510),   # countdown would not fit before the end
-])
-def test_no_usable_outro_changes_nothing(segments, total):
-    h = OutroHarness(segments=segments)
-    h.binge.tick(1, total)
-    assert h.binge.tick(2600, total) is None and h.countdowns == [] and h.prepares == []
-
-
-def test_unprepared_next_episode_changes_nothing():
-    h = OutroHarness(prepared=None)
-    h.binge.tick(1, 2700)
-    assert h.binge.tick(2600, 2700) is None and h.countdowns == []
-
-
-def test_outro_waits_for_a_slow_lookup():
-    pending = []
-    binge = outrobinge.OutroBinge(('tt1', 1, 1), CANDIDATE, 10, lambda c: 'r', lambda label, secs: True, 'x',
-                                  lookup=lambda *a: {'outro': _s('outro', 2500000, 2680000)},
-                                  spawn=pending.append)
-    assert binge.tick(2600, 2700) is None and binge.tick(2601, 2700) is None
-    pending.pop()()
-    assert binge.tick(2602, 2700) == outrobinge.HANDOFF
-
-
-def test_outro_failures_are_swallowed():
-    def boom(candidate):
-        raise RuntimeError('x')
-
-    binge = outrobinge.OutroBinge(('tt1', 1, 1), CANDIDATE, 10, boom, lambda label, secs: True, 'x',
-                                  lookup=lambda *a: {'outro': _s('outro', 2500000, 2680000)},
-                                  spawn=lambda t: t())
-    binge.tick(1, 2700)
-    assert binge.tick(2600, 2700) is None and binge.tick(2601, 2700) is None
+def test_only_a_trusted_outro_drives_the_watched_rule():
+    from lib.skipsegments import Segment
+    for quality, expected in (('exact', 2500000), ('shifted', 2500000), ('corroborated', 2500000),
+                              ('agnostic', None), ('unverified', None)):
+        outro = Segment('outro', 2500000, 2680000, 'skipdb', quality)
+        assert Harness(segments={'outro': outro}).ctl.outro_start_ms() == expected

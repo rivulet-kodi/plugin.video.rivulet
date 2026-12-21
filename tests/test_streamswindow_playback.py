@@ -2342,16 +2342,20 @@ class _FakeOutro:
         self.ticks = []
         self.confirmed = True
         self.prepared = ('pairs', {}, {})
+        self.closed = False
 
-    def tick(self, position, total):
+    def tick(self, position, total, still_playing=None):
         self.ticks.append((position, total))
         return self.verdict if position >= 2500 else None
+
+    def close(self):
+        self.closed = True
 
 
 def test_wait_for_playback_end_stops_the_player_when_the_credits_countdown_is_confirmed(load_streamswindow):
     from lib import outrobinge
     sw = load_streamswindow().streamswindow
-    player = _CreditsPlayer([100.0, 2400.0, 2500.0, 2501.0, 2502.0])
+    player = _CreditsPlayer([100.0, 2400.0, 2500.0, 2501.0, 2502.0, 2503.0, 2504.0, 2505.0])
     outro = _FakeOutro(outrobinge.HANDOFF)
 
     result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
@@ -2450,3 +2454,51 @@ def test_new_outro_binge_needs_a_series_a_next_episode_an_imdb_id_and_all_three_
         _outro_settings(ctx, **{key: False})
         assert sw._new_outro_binge('series', meta, 'tt0903747', 'tt0903747:1:1', None) is None
         _outro_settings(ctx)
+
+
+def test_a_stop_during_the_countdown_is_a_user_stop_not_a_hand_off(load_streamswindow):
+    from lib import outrobinge
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([100.0, 2500.0])
+
+    class StoppedOutro(_FakeOutro):
+        def tick(self, position, total, still_playing=None):
+            if position >= 2500:
+                player.stopped = True       # the viewer stopped while the countdown ran
+                return outrobinge.HANDOFF
+            return None
+
+    outro = StoppedOutro(outrobinge.HANDOFF)
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
+                                       outro=outro)
+    assert result != (True, True)
+    assert player.stop_calls == 0 and not getattr(player, 'ended_naturally', False)
+    assert not outro.confirmed and outro.prepared is None
+    assert outro.closed
+
+
+def test_publish_to_now_playing_only_touches_the_context_of_that_video(load_streamswindow, monkeypatch):
+    sw = load_streamswindow().streamswindow
+
+    class Store:
+        def __init__(self, context):
+            self.context = context
+
+        def get_now_playing(self):
+            return self.context
+
+        def set_now_playing(self, context):
+            self.context = context
+
+    base = {'type': 'series', 'id': 'tt1', 'video_id': 'tt1:1:1', 'started_at': 'T'}
+    store = Store(dict(base))
+    monkeypatch.setattr(sw, 'get_store', lambda: store)
+    sw._publish_to_now_playing('series', 'tt1:1:1', {'outro_start_ms': 5})
+    assert store.context == dict(base, outro_start_ms=5)           # identity keys unchanged
+    for other in (dict(base, video_id='tt1:1:2'), dict(base, live=True), dict(base, type='movie')):
+        store.context = other
+        sw._publish_to_now_playing('series', 'tt1:1:1', {'outro_start_ms': 5})
+        assert 'outro_start_ms' not in store.context              # the next playback's context
+    store.context = None
+    sw._publish_to_now_playing('series', 'tt1:1:1', {'outro_countdown': True})
+    assert store.context is None

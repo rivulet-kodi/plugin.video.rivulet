@@ -281,7 +281,9 @@ def credits_reached(position_ms, duration_ms, *, final, progressed, failed, outr
     playback, below).
 
     `outro_start_ms` is the validated start of this playback's credits
-    (`lib.skipsegments`), when a provider knew one. The credits have then
+    (`lib.skipsegments.trusted_outro_start_ms`: a release-matched SkipDB
+    answer, or one both providers agree on; never a lone IntroDB one) when
+    known. The credits have then
     been reached once the sample is within `OUTRO_TOLERANCE_MS` of it, OR
     past the ratio above, whichever comes first: a known outro can only
     make an episode easier to finish than the ratio alone, never harder.

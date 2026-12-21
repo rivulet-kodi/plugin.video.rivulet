@@ -1685,8 +1685,8 @@ msgid "Use credits for next episode and watched status"
 msgstr "Utiliser le générique pour l’épisode suivant et l’état vu"
 
 msgctxt "#30691"
-msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
-msgstr "Affiche un bouton « Passer l’intro », « Passer le résumé » ou « Passer le générique » pendant ces passages. Les durées viennent des bases communautaires SkipDB et IntroDB ; seuls l’identifiant IMDb du titre et la durée de la vidéo leur sont envoyés."
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Affiche un bouton « Passer l’intro », « Passer le résumé » ou « Passer le générique » pendant ces passages. Les durées viennent des bases communautaires SkipDB et IntroDB. Pour les chercher, l’identifiant IMDb du titre et, pour un épisode, sa saison et son numéro sont envoyés aux deux (la durée de la vidéo seulement à SkipDB)."
 
 msgctxt "#30692"
 msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."

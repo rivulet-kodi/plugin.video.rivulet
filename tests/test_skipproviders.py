@@ -87,3 +87,15 @@ def test_cache_is_bounded():
         sp.lookup('tt0903747', 1, number + 1, 0,
                   session_factory=lambda: FakeSession(responses=[_ok({}), _ok({})]))
     assert len(sp._cache) == sp._CACHE_LIMIT
+
+
+def test_the_provider_timeout_reaches_fetch_json(monkeypatch):
+    seen = []
+
+    def fake_fetch_json(session, timeout, url):
+        seen.append(timeout)
+        return {}
+
+    monkeypatch.setattr(sp.addons, 'fetch_json', fake_fetch_json)
+    sp.lookup('tt0903747', 5, 14, DUR_S, session_factory=lambda: FakeSession())
+    assert seen == [5, 5] and sp.TIMEOUT_SECONDS == 5
