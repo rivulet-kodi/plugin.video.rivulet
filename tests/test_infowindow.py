@@ -1745,6 +1745,17 @@ def test_a_reopen_after_a_forced_close_resumes_the_paging_walk(load_infowindow):
     assert win.getControl(ctx.infowindow.SELECT).selected_index == 2
 
 
+def test_a_finished_walk_does_not_clear_a_newer_walk(load_infowindow):
+    ctx = load_infowindow()
+    win = _showcase_window(ctx, [_make_meta('tt1', 'One')])
+    newer = iter([[_make_meta('tt9', 'Nine')]])
+    win._more_pages = newer
+
+    _walk(win, iter([]))  # an older walk ends
+
+    assert win._more_pages is newer
+
+
 def test_paging_worker_survives_a_failing_page_walk(load_infowindow):
     """The generator raising (an addon failure mid-walk) must leave the
     window on whatever landed, not take it down - the worker runs on a

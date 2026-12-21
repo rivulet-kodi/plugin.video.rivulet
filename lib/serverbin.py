@@ -527,7 +527,7 @@ def _download_to_file(url, dest_path, progress_cb, sleep_fn=None):
             if _is_permanent_http_error(exc):
                 break
         except Exception:
-            # Includes a cancel signalled by progress_cb raising DownloadError.
+            # Includes a cancel signalled by progress_cb raising DownloadCancelled.
             _safe_remove(dest_path)
             raise
     _safe_remove(dest_path)
@@ -671,7 +671,7 @@ def install_binary(dest_dir, progress_cb=None, sleep_fn=None):
     ``<addon_data_dir>/bin/rivulet-engine[.exe]`` bundled-binary lookup).
     `progress_cb(done_bytes, total_bytes)` is called for every chunk written
     during the archive download (total_bytes is None when the response
-    doesn't advertise a Content-Length); it may raise (e.g. DownloadError
+    doesn't advertise a Content-Length); it may raise (e.g. DownloadCancelled
     on user cancel) to abort the download cleanly. `sleep_fn(seconds)`
     replaces the sleep between download retries (see `_download_to_file`).
 

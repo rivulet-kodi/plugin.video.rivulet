@@ -244,8 +244,10 @@ class ShowcaseWindow(ModalStackWindow, xbmcgui.WindowXMLDialog):
             # addon failing silently used to leave a truncated strip with
             # no trace in the log at the default log level.
             log_paging_failure('infowindow', exc)
-        # Exhausted or failed: nothing left for a reopen to resume.
-        self._more_pages = None
+        # Exhausted or failed: nothing left for a reopen to resume. Only if
+        # the window still holds THIS walk (a new `start()` may have set another).
+        if self._more_pages is more_pages:
+            self._more_pages = None
 
     def _reset_for_reopen(self):
         # `close()` stopped the paging walk and the strip's focus is lost with
