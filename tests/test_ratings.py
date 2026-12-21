@@ -705,3 +705,31 @@ def test_ratings_cache_key_token_is_not_a_plain_hash_of_the_keys(tmp_path):
     assert plain not in path.read_text()
     assert RatingsCache(str(path), keys=('abcd1234', '')).lookup('tt0111161') is not None
     assert RatingsCache(str(path), keys=('other', '')).lookup('tt0111161') is None
+
+
+def test_secret_created_by_a_racing_process_wins(tmp_path, monkeypatch):
+    """Another process creating the secret between our read and our link
+    must leave both caches on the same secret."""
+    import os
+
+    from lib.stremio import ratings
+
+    path = str(tmp_path / 'ratings.json')
+    winner = b'w' * 32
+    real_link = os.link
+
+    def racing_link(src, dst):
+        with open(dst, 'wb') as handle:
+            handle.write(winner)
+        return real_link(src, dst)  # now raises FileExistsError
+
+    monkeypatch.setattr(os, 'link', racing_link)
+    assert ratings._install_secret(path) == winner
+    assert os.listdir(str(tmp_path)) == ['ratings.json.secret']
+
+
+def test_unwritable_secret_falls_back_to_a_memory_secret(tmp_path):
+    blocker = tmp_path / 'file'
+    blocker.write_text('x')
+    cache = RatingsCache(str(blocker / 'ratings.json'), clock=lambda: 50, keys=('k', ''))
+    assert cache.lookup('tt0000001') is None

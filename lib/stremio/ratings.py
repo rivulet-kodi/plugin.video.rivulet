@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import threading
 import time
 
@@ -419,24 +420,51 @@ def fetch_scores(imdb_id, omdb_key='', mdblist_key='', get=None, timeout=_TIMEOU
     return Scores(scores, providers)
 
 
-def _install_secret(cache_path):
-    """The random secret next to `cache_path` (created on first use)."""
-    secret_path = cache_path + '.secret'
+def _read_secret(path):
     try:
-        with open(secret_path, 'rb') as handle:
+        with open(path, 'rb') as handle:
             secret = handle.read()
-        if len(secret) >= 16:
-            return secret
     except OSError:
-        pass
+        return None
+    return secret if len(secret) >= 16 else None
+
+
+def _install_secret(cache_path):
+    """The random secret next to `cache_path` (created on first use).
+
+    Created via a private temp file hard-linked into place, so the service
+    and the plugin process racing on first use both end up reading the one
+    winner, never a half-written file. When the file cannot be read or
+    created the secret lives in memory for this process only: the cache
+    still works, it just does not survive a restart.
+    """
+    secret_path = cache_path + '.secret'
+    existing = _read_secret(secret_path)
+    if existing is not None:
+        return existing
     secret = os.urandom(32)
-    directory = os.path.dirname(secret_path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    descriptor = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, 'wb') as handle:
-        handle.write(secret)
-    return secret
+    tmp = None
+    try:
+        directory = os.path.dirname(secret_path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        descriptor, tmp = tempfile.mkstemp(prefix='.tmp-secret-', dir=directory or '.')
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(secret)
+        try:
+            os.link(tmp, secret_path)
+        except FileExistsError:
+            if _read_secret(secret_path) is None:  # truncated leftover
+                os.replace(tmp, secret_path)
+        return _read_secret(secret_path) or secret
+    except OSError:
+        return secret
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _atomic_write(path, payload):
