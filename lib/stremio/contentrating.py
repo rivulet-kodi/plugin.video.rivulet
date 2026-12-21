@@ -42,7 +42,9 @@ _ADULT_MARKERS = frozenset({
 })
 
 _ADULT_MARKER_RE = re.compile(
-    r'\b(?:%s)\b' % '|'.join(re.escape(marker) for marker in _ADULT_MARKERS),
+    # Not `\b`: `_` is a word character there, so ids like `adult_movies`
+    # or `xxx_top` would never match. Underscore separates words here.
+    r'(?<![^\W_])(?:%s)(?![^\W_])' % '|'.join(re.escape(marker) for marker in _ADULT_MARKERS),
     re.IGNORECASE,
 )
 

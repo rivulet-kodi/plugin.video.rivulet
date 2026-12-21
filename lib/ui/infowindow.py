@@ -135,6 +135,9 @@ class ShowcaseWindow(ModalStackWindow, xbmcgui.WindowXMLDialog):
         #: The live now/next worker (`lib.ui.livenow.NowNextFeed`), started
         #: when a live poster is first focused and stopped by `close()`.
         self._now_feed = None
+        #: the strip position the user was last on, restored when a forced
+        #: close for playback reopens the window (`onInit()`).
+        self._focus_position = 0
         self._reset_enrich_state()
         self._reset_paging_state()
 
@@ -151,6 +154,10 @@ class ShowcaseWindow(ModalStackWindow, xbmcgui.WindowXMLDialog):
         #: must be able to tell "nobody cancelled me" from "the window
         #: went away", and only the latter should end the walk.
         self._paging_stopped = threading.Event()
+        #: the walk's source, kept until exhausted so a reopen can resume it,
+        #: and the thread currently (or last) walking it.
+        self._more_pages = None
+        self._paging_thread = None
 
     def _reset_enrich_state(self):
         #: indices whose full meta has been fetched (or found already complete)
@@ -187,44 +194,67 @@ class ShowcaseWindow(ModalStackWindow, xbmcgui.WindowXMLDialog):
         # views._dedupe_page); the strip reads every meta with .get().
         self.metas = [m for m in metas or [] if isinstance(m, dict)]
         self.selected = None
+        self._focus_position = 0
         self.catalog_title = catalog_title
         self._reset_enrich_state()
         self._reset_paging_state()
         if not self.metas:
             return None
         if more_pages is not None:
-            self._spawn_paging(more_pages)
+            self._more_pages = more_pages
+            self._spawn_paging()
         self.doModal()
         return self.selected
 
-    def _spawn_paging(self, more_pages):
-        """Walk `more_pages` on a daemon thread, queueing each page for
-        the UI thread (see `_reset_paging_state`)."""
-        thread = threading.Thread(target=self._paging_worker, args=(more_pages,), daemon=True)
+    def _spawn_paging(self):
+        """Walk `self._more_pages` on a daemon thread, queueing each page
+        for the UI thread (see `_reset_paging_state`)."""
+        thread = threading.Thread(
+            target=self._paging_worker,
+            args=(self._more_pages, self._paging_stopped, self._paging_thread),
+            daemon=True,
+        )
+        self._paging_thread = thread
         thread.start()
 
-    def _paging_worker(self, more_pages):
+    def _paging_worker(self, more_pages, stopped, previous):
         import xbmc
 
+        # A walk resumed after a forced close: the generator cannot be run
+        # by two threads, so wait for the previous walker to leave it.
+        if previous is not None:
+            previous.join()
         try:
             for page in more_pages:
-                if self._paging_stopped.is_set():
-                    # The window closed while this page was in flight -
-                    # stop walking rather than fetch for a dead strip.
-                    return
                 page = [m for m in page or [] if isinstance(m, dict)]
-                if not page:
-                    continue
-                with self._paging_lock:
-                    self._pending_pages.append(page)
-                # Wake the UI thread to drain the queue, exactly as the
-                # enrich workers do - see `_enrich_fetch`'s tail.
-                xbmc.executebuiltin('Action(noop)')
+                if page:
+                    with self._paging_lock:
+                        self._pending_pages.append(page)
+                    # Wake the UI thread to drain the queue, exactly as the
+                    # enrich workers do - see `_enrich_fetch`'s tail.
+                    xbmc.executebuiltin('Action(noop)')
+                # The page is queued even when the window closed while it
+                # was in flight: a forced close reopens this window and
+                # resumes the walk, which must not lose it. `stopped` is
+                # this walker's own event (a reopen installs a new one).
+                if stopped.is_set():
+                    return
         except Exception as exc:
             # A failed walk must never take the window down; a paging
             # addon failing silently used to leave a truncated strip with
             # no trace in the log at the default log level.
             log_paging_failure('infowindow', exc)
+        # Exhausted or failed: nothing left for a reopen to resume. Only if
+        # the window still holds THIS walk (a new `start()` may have set another).
+        if self._more_pages is more_pages:
+            self._more_pages = None
+
+    def _reset_for_reopen(self):
+        # `close()` stopped the paging walk and the strip's focus is lost with
+        # the rebuilt controls: resume the walk where it stopped.
+        self._paging_stopped = threading.Event()
+        if self._more_pages is not None:
+            self._spawn_paging()
 
     def _apply_pending_pages(self):
         """Append whatever the paging worker has queued onto the live
@@ -287,18 +317,22 @@ class ShowcaseWindow(ModalStackWindow, xbmcgui.WindowXMLDialog):
         self._hero_painted = None
         self.getControl(LOADING).setVisible(False)
         self.setFocusId(SELECT)
+        # A reopen after playback returns to the title the user left.
+        start = self._focus_position if 0 < self._focus_position < len(items) else 0
+        if start:
+            control.selectItem(start)
         # A rebuild discards the ListItems a pending merge was queued
         # against, so apply whatever landed while we were away onto the
         # fresh ones before enriching further.
         self._apply_enriched()
         # Painted after the focus is set: the hero warms the logos of the
         # posters after the focused one, which it finds through the focus.
-        self._paint_hero(items[0])
+        self._paint_hero(items[start])
         # onAction() enriches on every focus change, but never fires for the
-        # item that opens focused - enrich item 0 here so the window doesn't
+        # item that opens focused - enrich it here so the window doesn't
         # open on a blank plot until the user scrolls off it and back.
         if items:
-            self._enrich_focused(items[0], settle=False)
+            self._enrich_focused(items[start], settle=False)
 
     @gated_input
     def onAction(self, action):
@@ -309,6 +343,7 @@ class ShowcaseWindow(ModalStackWindow, xbmcgui.WindowXMLDialog):
         if self.getFocusId() == SELECT:
             focused = self.getControl(SELECT).getSelectedItem()
             if focused is not None:
+                self._focus_position = self.getControl(SELECT).getSelectedPosition()
                 # Both on the UI thread: drain anything a worker finished
                 # since the last action, paint the hero from it (the
                 # ratings worker's wake-up lands here too), then arm a

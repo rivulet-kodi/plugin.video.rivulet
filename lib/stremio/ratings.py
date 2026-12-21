@@ -17,10 +17,12 @@ No xbmc import. The 24-hour cache is a JSON file the caller points at.
 """
 
 import hashlib
+import hmac
 import json
 import math
 import os
 import re
+import tempfile
 import threading
 import time
 
@@ -418,6 +420,53 @@ def fetch_scores(imdb_id, omdb_key='', mdblist_key='', get=None, timeout=_TIMEOU
     return Scores(scores, providers)
 
 
+def _read_secret(path):
+    try:
+        with open(path, 'rb') as handle:
+            secret = handle.read()
+    except OSError:
+        return None
+    return secret if len(secret) >= 16 else None
+
+
+def _install_secret(cache_path):
+    """The random secret next to `cache_path` (created on first use).
+
+    Created via a private temp file hard-linked into place, so the service
+    and the plugin process racing on first use both end up reading the one
+    winner, never a half-written file. When the file cannot be read or
+    created the secret lives in memory for this process only: the cache
+    still works, it just does not survive a restart.
+    """
+    secret_path = cache_path + '.secret'
+    existing = _read_secret(secret_path)
+    if existing is not None:
+        return existing
+    secret = os.urandom(32)
+    tmp = None
+    try:
+        directory = os.path.dirname(secret_path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        descriptor, tmp = tempfile.mkstemp(prefix='.tmp-secret-', dir=directory or '.')
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(secret)
+        try:
+            os.link(tmp, secret_path)
+        except FileExistsError:
+            if _read_secret(secret_path) is None:  # truncated leftover
+                os.replace(tmp, secret_path)
+        return _read_secret(secret_path) or secret
+    except OSError:
+        return secret
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def _atomic_write(path, payload):
     jsonfile.write_json(path, payload, '.tmp-ratings-')
 
@@ -456,7 +505,11 @@ class RatingsCache:
         # Entries with older tokens remain
         # readable for eviction, and raw keys never enter the JSON file.
         configured = tuple((key or '').strip() for key in keys)
-        self._key_token = hashlib.sha256(json.dumps(('v3',) + configured).encode('utf-8')).hexdigest()
+        # HMAC under a random per-install secret kept in a separate file, so
+        # ratings.json alone never lets a short API key be brute-forced.
+        self._key_token = hmac.new(
+            _install_secret(path), json.dumps(('v3',) + configured).encode('utf-8'), hashlib.sha256
+        ).hexdigest()
         self._clock = clock or time.time
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()

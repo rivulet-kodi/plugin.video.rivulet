@@ -27,7 +27,9 @@ def test_split_anime_filters_first_and_later_pages_under_the_existing_spinner(lo
     catalog = {'type': 'anime', 'id': 'top', 'name': 'Top'}
     assert picker.open_single_catalog('t', manifest, catalog, extra=[('genre', 'Drama')], meta_filter='movie') is True
     assert spinner == ['STR30033']
-    assert calls == [(('t', 'anime', 'top'), {'extra': [('genre', 'Drama')], 'catalog': catalog, 'manifest': manifest})]
+    assert len(calls) == 1 and calls[0][0] == ('t', 'anime', 'top')
+    assert {k: v for k, v in calls[0][1].items() if k != 'should_stop'} == {
+        'extra': [('genre', 'Drama')], 'catalog': catalog, 'manifest': manifest}
     assert shown == [([{'id': 'm1', 'type': 'movie'}], 'Addon · Top', [[{'id': 'm2', 'type': 'movie'}]])]
     assert details == [('movie', 'm1')]
     assert list(picker._filtered_catalog_pages(iter(pages), 'series')) == [pages[0], [pages[1][1]], [pages[2][0]]]

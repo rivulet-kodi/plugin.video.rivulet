@@ -556,7 +556,7 @@ def _adult_filtering_enabled():
     return compat.setting_bool('home_hide_adult', True)
 
 
-def iter_catalog_pages(transport, ctype, cid, extra=None, catalog=None, manifest=None):
+def iter_catalog_pages(transport, ctype, cid, extra=None, catalog=None, manifest=None, should_stop=None):
     """Yield a catalog's pages, following the protocol's `skip` paging
     until the addon runs out of items.
 
@@ -607,7 +607,9 @@ def iter_catalog_pages(transport, ctype, cid, extra=None, catalog=None, manifest
     replacing them with an error.
 
     Consumers may stop early (the coverflow closing mid-walk does), in
-    which case no further request is made.
+    which case no further request is made. `should_stop`, if given, is
+    polled before the page-cap toast: the walk runs on a worker thread, and
+    the toast must not fire after the coverflow it was for has closed.
 
     When resources/settings.xml's home_hide_adult setting is on (the
     default): a whole `catalog` that itself looks adult
@@ -645,7 +647,8 @@ def iter_catalog_pages(transport, ctype, cid, extra=None, catalog=None, manifest
         return
     if any(name == 'skip' for name, _value in base_extra):
         return
-    yield from _follow_pages(transport, ctype, cid, base_extra, len(first), len(first), seen, hide_adult)
+    yield from _follow_pages(transport, ctype, cid, base_extra, len(first), len(first), seen, hide_adult,
+                             should_stop=should_stop)
 
 
 def iter_catalog_pages_after(transport, ctype, cid, served, seen_ids, extra=None,
@@ -701,7 +704,7 @@ def _dedupe_page(page, seen, hide_adult):
 
 def _follow_pages(transport, ctype, cid, base_extra, served, page_size, seen, hide_adult,
                   page_limit=_MAX_CATALOG_PAGES, fetch_page=None, stop_short=True,
-                  raise_on_error=False, on_end=None):
+                  raise_on_error=False, on_end=None, should_stop=None):
     """Pages two onward. `served` is the metas the addon has actually
     served so far, duplicates and all - NOT the deduped count. This is
     what the next `skip` is counted from, so a page that comes back
@@ -746,7 +749,10 @@ def _follow_pages(transport, ctype, cid, base_extra, served, page_size, seen, hi
     log('views.iter_catalog_pages: %s hit the %d-page cap'
         % (safe_url_for_log(transport), _MAX_CATALOG_PAGES), xbmc.LOGINFO)
     # Surface the truncation instead of only logging it: the user would
-    # otherwise assume the catalog simply ends here.
+    # otherwise assume the catalog simply ends here. This runs on the
+    # paging worker, so a window that closed meanwhile gets no toast.
+    if should_stop is not None and should_stop():
+        return
     message = L(30411)
     try:
         message = message % _MAX_CATALOG_PAGES
@@ -772,6 +778,24 @@ def refuse_addon_change(store):
     return True
 
 
+def _account_addon_payload(descriptors):
+    """The descriptors to push to the account: no local-only entries (their
+    loopback transport URL can never load on another client), and without
+    the local `flags.disabled` bit."""
+    payload = []
+    for descriptor in descriptors:
+        flags = descriptor.get('flags')
+        if flags and (flags.get('builtin') or flags.get('offline')):
+            continue
+        if flags and 'disabled' in flags:
+            descriptor = dict(descriptor)
+            flags = dict(flags)
+            del flags['disabled']
+            descriptor['flags'] = flags
+        payload.append(descriptor)
+    return payload
+
+
 def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, removed_url=None):
     """Best-effort push of the local addon collection back to Stremio's
     remote sync API when the user is logged in. A failed push is
@@ -789,6 +813,8 @@ def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, re
     screen (HomeWindow, AddonsWindow, Settings > Account) then
     correctly shows "not logged in" instead of repeating this failure
     forever.
+
+    Descriptors flagged `builtin`/`offline` are local-only and never pushed.
 
     `flags.disabled` is stripped from each descriptor before the push -
     it is Rivulet's own local-only presentation bit (see the `flags`
@@ -830,15 +856,7 @@ def _sync_addons_if_logged_in(store, notify_success=False, cancellable=False, re
             addonsync.pull_account_addons(store, api, auth_key, removed_url)
             if not can_push:
                 return
-            payload = []
-            for descriptor in store.get_addons():
-                flags = descriptor.get('flags')
-                if flags and 'disabled' in flags:
-                    descriptor = dict(descriptor)
-                    flags = dict(flags)
-                    del flags['disabled']
-                    descriptor['flags'] = flags
-                payload.append(descriptor)
+            payload = _account_addon_payload(store.get_addons())
             api.addon_collection_set(auth_key, payload)
 
         if cancellable:

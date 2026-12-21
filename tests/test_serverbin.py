@@ -336,7 +336,7 @@ def test_install_binary_downloads_verifies_pinned_checksum_and_installs(
     assert fake_requests.calls[0]["url"] == (
         "https://github.com/%s/releases/download/v0.37.0/rivulet-engine_Linux_x86_64.tar.gz"
         % GITHUB_REPO)
-    assert not (tmp_path / ".stremio-server.part").exists()
+    assert not list(tmp_path.glob(".stremio-server*.part"))
     assert not os.path.exists(result_path + ".part")
 
 
@@ -371,8 +371,38 @@ def test_install_binary_checksum_mismatch_raises_download_error_and_cleans_up(
     with pytest.raises(DownloadError, match="checksum mismatch"):
         install_binary(str(tmp_path))
 
-    assert not (tmp_path / ".stremio-server.part").exists()
+    assert not list(tmp_path.glob(".stremio-server*.part"))
     assert not (tmp_path / "rivulet-engine").exists()
+
+
+class _Abort(Exception):
+    keeps_partial = True
+
+
+def test_install_binary_abort_keeps_the_part_file_and_the_next_run_resumes_it(
+        tmp_path, monkeypatch, fake_requests):
+    """A Kodi quit mid-download must not discard the bytes fetched so far:
+    the next start continues from them with a Range request."""
+    _set_platform(monkeypatch, "Linux", "x86_64")
+    payload = bytes(range(256)) * 8
+    monkeypatch.setitem(PINNED_SHA256, ("Linux", "x86_64"), hashlib.sha256(payload).hexdigest())
+    part = tmp_path / (".stremio-server-%s.part" % hashlib.sha256(payload).hexdigest()[:12])
+    fake_requests.queue_get(_StreamResponse(payload))
+
+    def abort_after_first_chunk(done, total):
+        raise _Abort()
+
+    with pytest.raises(_Abort):
+        install_binary(str(tmp_path), progress_cb=abort_after_first_chunk)
+
+    assert part.read_bytes() == payload  # whole chunk was written before the callback ran
+
+    part.write_bytes(payload[:700])
+    fake_requests.queue_get(_RangeResponse(payload[700:], 206, 'bytes 700-2047/2048'))
+    digest = serverbin._download_to_file("http://x/a", str(part), None)
+
+    assert digest == hashlib.sha256(payload).hexdigest()
+    assert fake_requests.calls[-1]["kwargs"]["headers"]["Range"] == "bytes=700-"
 
 
 def test_install_binary_rejects_path_traversal_member_names(tmp_path, monkeypatch, fake_requests):
@@ -387,7 +417,7 @@ def test_install_binary_rejects_path_traversal_member_names(tmp_path, monkeypatc
         install_binary(str(tmp_path))
 
     assert not (tmp_path / "rivulet-engine").exists()
-    assert not (tmp_path / ".stremio-server.part").exists()
+    assert not list(tmp_path.glob(".stremio-server*.part"))
 
 
 def test_install_binary_raises_no_asset_error_for_unpinned_platform_before_any_network_request(
@@ -463,7 +493,7 @@ def test_install_binary_progress_cb_exception_aborts_and_cleans_up_partial_file(
     with pytest.raises(DownloadError, match="cancelled"):
         install_binary(str(tmp_path), progress_cb=cancel)
 
-    assert not (tmp_path / ".stremio-server.part").exists()
+    assert not list(tmp_path.glob(".stremio-server*.part"))
 
 
 class _BreakingResponse(_StreamResponse):
@@ -479,9 +509,15 @@ class _BreakingResponse(_StreamResponse):
 
 
 class _RangeResponse(_StreamResponse):
-    def __init__(self, data, status_code):
+    def __init__(self, data, status_code, content_range=None, total=None):
         super().__init__(data)
         self.status_code = status_code
+        if content_range is not None:
+            self.headers["Content-Range"] = content_range
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise serverbin.requests.HTTPError("status %d" % self.status_code, response=self)
 
 
 def test_download_to_file_resumes_part_file_with_range_after_a_dropped_connection(
@@ -489,7 +525,7 @@ def test_download_to_file_resumes_part_file_with_range_after_a_dropped_connectio
     monkeypatch.setattr(serverbin, "_sleep", lambda seconds: None)
     payload = bytes(range(256)) * 8
     fake_requests.queue_get(_BreakingResponse(payload, 700))
-    fake_requests.queue_get(_RangeResponse(payload[700:], 206))
+    fake_requests.queue_get(_RangeResponse(payload[700:], 206, 'bytes 700-2047/2048'))
     dest = tmp_path / "a.part"
 
     digest = serverbin._download_to_file("http://x/a", str(dest), None)
@@ -1098,3 +1134,52 @@ def test_install_binary_checksum_mismatch_also_skips_the_companion_library(
         install_binary(str(tmp_path))
 
     assert serverbin.resolve_library(str(tmp_path)) is None
+
+
+def test_install_binary_ignores_and_removes_a_part_file_of_another_asset(
+        tmp_path, monkeypatch, fake_requests):
+    """A `.part` named for a different pinned digest (another SERVER_TAG) must
+    not be resumed into this asset's download."""
+    _set_platform(monkeypatch, "Linux", "x86_64")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    archive_bytes = _make_tar_gz({"rivulet-engine": b"#!/bin/sh\n"})
+    monkeypatch.setitem(PINNED_SHA256, ("Linux", "x86_64"), hashlib.sha256(archive_bytes).hexdigest())
+    stale = tmp_path / ".stremio-server-000000000000.part"
+    stale.write_bytes(b"bytes of another release")
+    legacy = tmp_path / ".stremio-server.part"
+    legacy.write_bytes(b"old naming")
+    fake_requests.queue_get(_StreamResponse(archive_bytes))
+
+    install_binary(str(tmp_path))
+
+    assert "Range" not in fake_requests.calls[0]["kwargs"]["headers"]
+    assert not stale.exists() and not legacy.exists()
+
+
+def test_download_resume_restarts_from_zero_on_416(tmp_path, fake_requests):
+    payload = bytes(range(256)) * 8
+    dest = tmp_path / "a.part"
+    dest.write_bytes(payload)  # already complete: Range past the end
+    fake_requests.queue_get(_RangeResponse(b"", 416))
+    fake_requests.queue_get(_StreamResponse(payload))
+
+    digest = serverbin._download_to_file("http://x/a", str(dest), None)
+
+    assert digest == hashlib.sha256(payload).hexdigest()
+    assert dest.read_bytes() == payload
+    assert "Range" in fake_requests.calls[0]["kwargs"]["headers"]
+    assert "Range" not in fake_requests.calls[1]["kwargs"]["headers"]
+
+
+def test_download_resume_restarts_when_content_range_starts_elsewhere(tmp_path, fake_requests):
+    payload = bytes(range(256)) * 8
+    dest = tmp_path / "a.part"
+    dest.write_bytes(payload[:700])
+    fake_requests.queue_get(_RangeResponse(payload[500:], 206, "bytes 500-2047/2048"))
+    fake_requests.queue_get(_StreamResponse(payload))
+
+    digest = serverbin._download_to_file("http://x/a", str(dest), None)
+
+    assert digest == hashlib.sha256(payload).hexdigest()
+    assert dest.read_bytes() == payload
+    assert "Range" not in fake_requests.calls[1]["kwargs"]["headers"]

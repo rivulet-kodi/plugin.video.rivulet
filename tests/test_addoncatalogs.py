@@ -531,3 +531,27 @@ def test_descriptor_state_tolerates_non_dict_behavior_hints():
     for hints in ("x", ["configurationRequired"], 5, True):
         descriptor = {"transportUrl": "https://y/manifest.json", "manifest": {"id": "y", "behaviorHints": hints}}
         assert descriptor_state(descriptor, []) != STATE_NEEDS_CONFIGURATION
+
+
+def test_fetch_addon_catalogs_uses_the_threads_own_session_not_the_shared_one():
+    shared = FakeSession(responses=[])
+    own = FakeSession(responses=[FakeResponse(ENVELOPE)])
+
+    class Client(_FakeClient):
+        def _active_session(self):
+            return own
+
+    entries, failures = fetch_addon_catalogs(Client(shared), [("https://a.example/manifest.json", "movie", "top")])
+    assert failures == []
+    assert entries == ENVELOPE["addons"]
+    assert shared.calls == [] and len(own.calls) == 1
+
+
+def test_descriptor_state_survives_hostile_manifests_and_huge_versions():
+    url = "https://a.example/manifest.json"
+    assert descriptor_state({"transportUrl": url, "manifest": "junk"}, []) == STATE_INSTALLABLE
+    installed = [{"transportUrl": url, "manifest": ["junk"]}]
+    assert descriptor_state({"transportUrl": url, "manifest": {"version": "1"}}, installed) == STATE_INSTALLED
+    huge = {"transportUrl": url, "manifest": {"version": "1" * 5000}}
+    assert descriptor_state(huge, [{"transportUrl": url, "manifest": {"version": "1.0.0"}}]) in (
+        STATE_INSTALLED, STATE_UPDATE_AVAILABLE)

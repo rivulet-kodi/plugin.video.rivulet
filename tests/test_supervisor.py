@@ -270,6 +270,47 @@ def test_restart_request_resets_state(tmp_path):
     assert sup.monitor.restart_requested is False
 
 
+def test_failed_stop_retries_the_settings_restart_after_a_backoff(tmp_path):
+    now = [100.0]
+    sup = make(tmp_path, clock=lambda: now[0])
+    proc = Proc(stop_error=RuntimeError("wedged"))
+    sup.state.proc = proc
+    sup.state.backoff_idx = 2
+    sup.monitor.restart_requested = True
+
+    sup.tick_progress_and_restart(sup.state)
+
+    assert sup.state.proc is proc and proc.stops == 1
+    assert sup.monitor.restart_requested is False  # does not wake the sleep every slice
+
+    now[0] += sr.RESTART_STOP_RETRY_INTERVAL - 1
+    sup.tick_progress_and_restart(sup.state)
+    assert proc.stops == 1  # still backing off
+
+    now[0] += 1
+    proc.stop_error = None
+    sup.tick_progress_and_restart(sup.state)
+    assert proc.stops == 2 and sup.state.proc is None
+    assert sup.state.backoff_idx == 0 and not sup.state.restart_pending
+
+
+def test_run_survives_a_stray_exception_from_dispatch(tmp_path):
+    sup = make(tmp_path, abort_after=2)
+    calls = []
+
+    def dispatch(state):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("stray")
+        return 1.0, False
+
+    sup.dispatch = dispatch
+    sup.run()
+
+    assert len(calls) == 2
+    assert any("stray" in msg for _level, msg in sup.logs)
+
+
 def test_progress_sampling_failure_is_logged_not_raised(tmp_path):
     sup = make(tmp_path, player=Player(error=RuntimeError("x")))
     sup.tick_progress_and_restart(sup.state)

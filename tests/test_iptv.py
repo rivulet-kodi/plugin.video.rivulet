@@ -5,8 +5,11 @@
 `rivulet-iptv` builtin addon entry."""
 import io
 import json
+import types
 import urllib.error
 import urllib.request
+
+import pytest
 
 from lib import iptv
 
@@ -80,8 +83,8 @@ class _Resp:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size < 0 else self._body[:size]
 
 
 def _serve(monkeypatch, body):
@@ -157,7 +160,7 @@ def test_fetch_manifest_truncated_body_is_unreachable(monkeypatch):
     import http.client
 
     class _Truncated(_Resp):
-        def read(self):
+        def read(self, size=-1):
             raise http.client.IncompleteRead(b'{"id"', 100)
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Truncated(b""))
@@ -375,3 +378,35 @@ def test_first_tick_marks_a_leftover_entry_offline_until_the_engine_answers():
     _apply(registrar, store, _Engine("unreachable"), logs=logs)
     assert store.offline_calls == ["rivulet-iptv"]
     assert logs == []  # an engine that is simply not up yet is not logged
+
+
+@pytest.mark.parametrize("server", ["file:///etc", "ftp://host", "gopher://host"])
+def test_fetch_manifest_refuses_non_http_schemes(monkeypatch, server):
+    seen = _serve(monkeypatch, json.dumps(MANIFEST).encode("utf-8"))
+    assert iptv.fetch_manifest(server) == (None, "unreachable")
+    assert seen == []
+
+
+def test_fetch_manifest_reads_a_bounded_body(monkeypatch):
+    """An oversized body is cut, so it fails to parse instead of being
+    read whole into memory."""
+    padded = json.dumps(MANIFEST).encode("utf-8") + b" " * (2 * iptv._MAX_MANIFEST_BYTES) + b"x"
+    _serve(monkeypatch, padded)
+    assert iptv.fetch_manifest(SERVER) == (MANIFEST, None)
+
+
+def test_fetch_manifest_bypasses_a_proxy_for_loopback_only(monkeypatch):
+    seen = []
+
+    def build_opener(*handlers):
+        seen.append(handlers)
+        return types.SimpleNamespace(open=lambda *a, **k: _Resp(json.dumps(MANIFEST).encode("utf-8")))
+
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
+    assert iptv.fetch_manifest(SERVER) == (MANIFEST, None)
+    assert [h.proxies for hs in seen for h in hs if isinstance(h, urllib.request.ProxyHandler)] == [{}]
+
+    seen.clear()
+    _serve(monkeypatch, json.dumps(MANIFEST).encode("utf-8"))
+    iptv.fetch_manifest("http://nas.lan:11470")
+    assert seen == []  # a remote engine still goes through urlopen's proxy handling

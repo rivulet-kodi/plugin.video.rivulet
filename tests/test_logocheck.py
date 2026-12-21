@@ -34,6 +34,40 @@ def test_an_image_answer_is_good_and_the_response_is_closed(monkeypatch):
     assert seen[0][1]['stream'] is True and seen[0][1]['headers'] == {'Range': 'bytes=0-2047', 'User-Agent': logocheck.USER_AGENT}
 
 
+def _redirecting_get(monkeypatch, hops):
+    import requests
+    seen = []
+
+    def get(url, **kwargs):
+        seen.append((url, kwargs.get('allow_redirects')))
+        status, location = hops[url]
+        response = _Response(status, 'image/png')
+        response.headers['Location'] = location
+        return response
+
+    monkeypatch.setattr(requests, 'get', get)
+    return seen
+
+
+def test_a_redirect_to_a_loopback_or_lan_host_is_not_followed(monkeypatch):
+    for target in ('http://127.0.0.1:11470/x', 'http://192.168.1.5/x', 'http://localhost/x'):
+        seen = _redirecting_get(monkeypatch, {'https://img/a': (302, target)})
+        assert logocheck.fetch_is_image('https://img/a') is False
+        assert seen == [('https://img/a', False)]
+
+
+def test_a_public_redirect_is_followed_and_a_local_logo_url_is_never_fetched(monkeypatch):
+    seen = _redirecting_get(monkeypatch, {
+        'https://img/a': (301, '/b'),
+        'https://img/b': (200, ''),
+    })
+    assert logocheck.fetch_is_image('https://img/a') is True
+    assert [url for url, _ in seen] == ['https://img/a', 'https://img/b']
+    seen = _redirecting_get(monkeypatch, {})
+    assert logocheck.fetch_is_image('http://127.0.0.1:11470/logo.png') is False
+    assert seen == []
+
+
 def test_a_missing_or_wrong_answer_is_not(monkeypatch):
     _fake_get(monkeypatch, _Response(404, 'text/html'))
     assert logocheck.fetch_is_image('https://img/x') is False

@@ -275,6 +275,26 @@ def test_search_omdb_overlay_moves_plot_and_scores_and_reuses_helpers(load_searc
     assert paints == [] and len(overlaid) == 1
 
 
+def test_poster_hero_re_requests_partial_or_expired_scores(load_search, monkeypatch):
+    """Home's refresh condition: a card already marked done is overlaid again
+    while its cached scores are partial or expired."""
+    ctx = load_search()
+    win = _init(ctx, monkeypatch)
+    win._show([META], True)
+    win.setFocusId(ctx.search.ROW)
+    item = win.getControl(ctx.search.ROW).getListItem(0)
+    overlaid = []
+    monkeypatch.setattr(ctx.ratingsched, 'overlay_text', lambda facts, meta, upcoming: overlaid.append(facts) or OMDB)
+    ctx.look.paint_poster_hero(win, item, ctx.search.SEARCH_STACK)
+    assert item.getProperty('facts_done') == '1' and len(overlaid) == 1
+    monkeypatch.setattr(ctx.ratingsched, 'needs_refresh', lambda facts_raw: False)
+    ctx.look.paint_poster_hero(win, item, ctx.search.SEARCH_STACK)
+    assert len(overlaid) == 1
+    monkeypatch.setattr(ctx.ratingsched, 'needs_refresh', lambda facts_raw: True)
+    ctx.look.paint_poster_hero(win, item, ctx.search.SEARCH_STACK)
+    assert len(overlaid) == 2
+
+
 def test_search_fallbacks_and_empty_item_leave_hero(load_search, monkeypatch):
     ctx = load_search()
     win = _init(ctx, monkeypatch)
@@ -660,6 +680,28 @@ def test_closing_the_screen_cancels_a_pending_pause(load_search, monkeypatch):
     _type(win, ctx.search, 'al')
     win.close()
     assert timers[-1].cancelled
+
+
+def test_a_typed_search_works_again_after_a_playback_force_close_and_reopen(load_search, monkeypatch):
+    """`close_windows_for_playback()` closes the screen and `doModal()` reopens
+    the same object: the typed search must not stay cancelled by the close."""
+    ctx = load_search()
+    win = _init(ctx, monkeypatch)
+    s = ctx.search
+    timers = _pause_timers(ctx, monkeypatch)
+    seen = []
+
+    def query(store, client, text, report, progress=None):
+        seen.append(progress.iscanceled())
+        report.total_catalogs = report.queried = 1
+        return [META]
+
+    monkeypatch.setattr(ctx.searchwindow, 'run_query', query)
+    win.close()
+    win._reset_for_reopen()
+    _type(win, s, 'alien')
+    _fire(win, timers[-1])
+    assert seen == [False] and win._metas == [META]
 
 
 def _typed_results(ctx, monkeypatch, answers):

@@ -175,3 +175,13 @@ def test_parse_time_offsets_and_fractions():
     assert livetv.parse_time('2026-11-05T10:00:00.123456789Z') is not None
     assert livetv.parse_time('nope') is None
     assert livetv.parse_time(5) is None
+
+
+def test_guide_videos_tolerates_unhashable_ids():
+    meta = {'id': 'c', 'videos': [
+        {'id': ['x'], 'startTime': _iso(BASE)},
+        {'id': {}, 'startTime': _iso(BASE + 60)},
+        {'id': 'a', 'startTime': _iso(BASE + 120)},
+        {'id': 'a', 'startTime': _iso(BASE + 120)},
+    ]}
+    assert len(livetv.guide_videos([meta], 'c')) == 3

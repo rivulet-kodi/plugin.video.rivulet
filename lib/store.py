@@ -94,6 +94,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 import time
 import zlib
 
@@ -104,6 +105,11 @@ AUTH_FILENAME = "auth.json"
 SEARCH_HISTORY_FILENAME = "search_history.json"
 NOW_PLAYING_FILENAME = "now_playing.json"
 RESUME_OFFSET_FILENAME = "resume_offset.json"
+#: Serialises every read-modify-write of ``progress.json`` inside this
+#: process (player callback thread vs the library puller). Module-level
+#: because the service may hold several `Store` instances over one file.
+_PROGRESS_LOCK = threading.Lock()
+
 PROGRESS_FILENAME = "progress.json"
 LAST_VERSION_FILENAME = "last_version.json"
 HOME_LAYOUT_FILENAME = "home_layout.json"
@@ -1789,8 +1795,9 @@ class Store:
         formats timestamps itself.
 
         Plain read-modify-write, no :meth:`update_addons`-style compare-
-        and-swap: like :meth:`add_search_query`, a lost update under two
-        concurrent writers (``default.py`` and the background service
+        and-swap; threads of one process are serialised by
+        ``_PROGRESS_LOCK``, but a lost update under two concurrent
+        processes (``default.py`` and the background service
         sampling at the same moment) at worst drops one sample, which the
         next periodic sample corrects within seconds -- never file
         corruption (writes are still atomic).
@@ -1803,29 +1810,30 @@ class Store:
         since this instance's last sweep -- see
         ``_last_progress_sweep_monotonic`` and :func:`_prune_progress`.
         """
-        progress = self._load_progress_for_update()
-        if progress is None:
-            return
-        key = self._progress_key(content_type, content_id, video_id)
-        progress[key] = {
-            "position_ms": int(position_ms),
-            "duration_ms": int(duration_ms),
-            "updated_at": now,
-        }
-        last_sweep = self._last_progress_sweep_monotonic
-        monotonic_now = time.monotonic()
-        sweep_age = (
-            len(progress) > MAX_PROGRESS_ENTRIES
-            or last_sweep is None
-            or (monotonic_now - last_sweep) >= PROGRESS_SWEEP_INTERVAL_SECONDS
-        )
-        progress = _prune_progress(progress, now, keep_key=key, sweep_age=sweep_age)
-        if sweep_age:
-            self._last_progress_sweep_monotonic = monotonic_now
-        # Compact (see `_atomic_write`): rewritten every ~15s during
-        # playback, machine-only, never hand-inspected.
-        _atomic_write(self._progress_path, progress, compact=True)
-        self._invalidate_cache(self._progress_path)
+        with _PROGRESS_LOCK:
+            progress = self._load_progress_for_update()
+            if progress is None:
+                return
+            key = self._progress_key(content_type, content_id, video_id)
+            progress[key] = {
+                "position_ms": int(position_ms),
+                "duration_ms": int(duration_ms),
+                "updated_at": now,
+            }
+            last_sweep = self._last_progress_sweep_monotonic
+            monotonic_now = time.monotonic()
+            sweep_age = (
+                len(progress) > MAX_PROGRESS_ENTRIES
+                or last_sweep is None
+                or (monotonic_now - last_sweep) >= PROGRESS_SWEEP_INTERVAL_SECONDS
+            )
+            progress = _prune_progress(progress, now, keep_key=key, sweep_age=sweep_age)
+            if sweep_age:
+                self._last_progress_sweep_monotonic = monotonic_now
+            # Compact (see `_atomic_write`): rewritten every ~15s during
+            # playback, machine-only, never hand-inspected.
+            _atomic_write(self._progress_path, progress, compact=True)
+            self._invalidate_cache(self._progress_path)
 
     def merge_remote_progress(self, entries):
         """Fold progress entries pulled from the Stremio account (see
@@ -1847,44 +1855,45 @@ class Store:
         alone, instead of rewriting it (and reporting an "update") on every
         library pull for an account that holds old entries.
         """
-        progress = self._load_progress_for_update()
-        if progress is None:
-            return 0
-        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        now_parsed = _parse_progress_timestamp(now)
-        max_age_seconds = MAX_PROGRESS_AGE_DAYS * 86400
-        merged = []
-        dismissed = self._load_dismissed()
-        for entry in entries:
-            key = self._progress_key(entry["type"], entry["id"], entry.get("video_id"))
-            updated_at = entry["updated_at"]
-            updated = _parse_progress_timestamp(updated_at)
-            if updated is None or (now_parsed - updated).total_seconds() > max_age_seconds:
-                continue
-            local = progress.get(key)
-            if dismissed.get(self._progress_key(entry["type"], entry["id"], ""), "") >= updated_at:
-                # Removed from Continue after the account last saw this
-                # title played: the pull must not bring it back. A newer
-                # play (on any device) is later than the dismissal and wins.
-                continue
-            if isinstance(local, dict) and str(local.get("updated_at") or "") >= updated_at:
-                continue
-            progress[key] = {
-                "position_ms": int(entry["position_ms"]),
-                "duration_ms": int(entry["duration_ms"]),
-                "updated_at": updated_at,
-            }
-            merged.append(key)
-        if not merged:
-            return 0
-        progress = _prune_progress(progress, now, keep_key=None, sweep_age=True)
-        written = sum(1 for key in set(merged) if key in progress)
-        if not written:
-            return 0
-        self._last_progress_sweep_monotonic = time.monotonic()
-        _atomic_write(self._progress_path, progress, compact=True)
-        self._invalidate_cache(self._progress_path)
-        return written
+        with _PROGRESS_LOCK:
+            progress = self._load_progress_for_update()
+            if progress is None:
+                return 0
+            now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            now_parsed = _parse_progress_timestamp(now)
+            max_age_seconds = MAX_PROGRESS_AGE_DAYS * 86400
+            merged = []
+            dismissed = self._load_dismissed()
+            for entry in entries:
+                key = self._progress_key(entry["type"], entry["id"], entry.get("video_id"))
+                updated_at = entry["updated_at"]
+                updated = _parse_progress_timestamp(updated_at)
+                if updated is None or (now_parsed - updated).total_seconds() > max_age_seconds:
+                    continue
+                local = progress.get(key)
+                if dismissed.get(self._progress_key(entry["type"], entry["id"], ""), "") >= updated_at:
+                    # Removed from Continue after the account last saw this
+                    # title played: the pull must not bring it back. A newer
+                    # play (on any device) is later than the dismissal and wins.
+                    continue
+                if isinstance(local, dict) and str(local.get("updated_at") or "") >= updated_at:
+                    continue
+                progress[key] = {
+                    "position_ms": int(entry["position_ms"]),
+                    "duration_ms": int(entry["duration_ms"]),
+                    "updated_at": updated_at,
+                }
+                merged.append(key)
+            if not merged:
+                return 0
+            progress = _prune_progress(progress, now, keep_key=None, sweep_age=True)
+            written = sum(1 for key in set(merged) if key in progress)
+            if not written:
+                return 0
+            self._last_progress_sweep_monotonic = time.monotonic()
+            _atomic_write(self._progress_path, progress, compact=True)
+            self._invalidate_cache(self._progress_path)
+            return written
 
     def remove_progress_title(self, content_type, content_id):
         """Drop every local progress entry for ``(content_type,
@@ -1920,18 +1929,19 @@ class Store:
             <= MAX_PROGRESS_AGE_DAYS * 86400
         }
         _atomic_write(self._dismissed_path, dismissed, compact=True)
-        status, progress = _load_json(self._progress_path, dict)
-        if status != _OK:
-            return 0
-        # `prefix` ends in the "\x1f" before the (empty) video id, so it
-        # never matches a different id that merely starts the same way.
-        kept = {key: value for key, value in progress.items()
-                if not (isinstance(key, str) and key.startswith(prefix))}
-        removed = len(progress) - len(kept)
-        if removed:
-            _atomic_write(self._progress_path, kept, compact=True)
-            self._invalidate_cache(self._progress_path)
-        return removed
+        with _PROGRESS_LOCK:
+            status, progress = _load_json(self._progress_path, dict)
+            if status != _OK:
+                return 0
+            # `prefix` ends in the "\x1f" before the (empty) video id, so it
+            # never matches a different id that merely starts the same way.
+            kept = {key: value for key, value in progress.items()
+                    if not (isinstance(key, str) and key.startswith(prefix))}
+            removed = len(progress) - len(kept)
+            if removed:
+                _atomic_write(self._progress_path, kept, compact=True)
+                self._invalidate_cache(self._progress_path)
+            return removed
 
     def _load_dismissed(self):
         """``{title_prefix: dismissed_at}``; empty when absent or bad."""

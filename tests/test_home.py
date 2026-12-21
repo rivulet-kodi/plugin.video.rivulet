@@ -1447,6 +1447,20 @@ def test_a_stale_library_result_does_not_leave_its_poster_loading(load_homewindo
     assert item.getProperty('hero_plot') == 'loaded'
 
 
+def test_a_poster_click_delivered_by_the_load_spinner_opens_nothing(load_homewindow):
+    """`run_cancellable` delivers queued input while a tab loads; a child
+    opened then would rebuild the rows under the load still running."""
+    ctx = load_homewindow()
+    hw = ctx.homewindow
+    win = hw.HomeWindow('HomeWindow.xml', '/addon/path', 'Default', '1080i')
+    opened = []
+    with hw._loading(win):
+        assert hw._open_child(win, lambda: opened.append(1)) is False
+    assert opened == []
+    assert hw._open_child(win, lambda: opened.append(1)) is False
+    assert opened == [1]
+
+
 def test_signin_button_opens_sign_in_without_settings_or_a_plugin_handle(load_homewindow, monkeypatch):
     ctx = load_homewindow()
     import lib.ui.views as views

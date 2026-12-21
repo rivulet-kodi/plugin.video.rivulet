@@ -11,6 +11,7 @@ subprocess.Popen, and a real loopback listener for probe_listening()'s
 function-local urllib probe, via the real_socket fixture which lifts
 tests/conftest.py's autouse network-block guard for those tests.
 """
+import base64
 import contextlib
 import os
 import socket
@@ -208,6 +209,7 @@ class _FakeHTTPServer:
         self._sock.listen(8)
         self.port = self._sock.getsockname()[1]
         self.requested_paths = []
+        self.raw_requests = []
         self._conns = []
         thread = threading.Thread(target=self._serve, args=(respond_to, status_line, hold_open), daemon=True)
         thread.start()
@@ -223,6 +225,7 @@ class _FakeHTTPServer:
                 continue
             try:
                 request = conn.recv(4096)
+                self.raw_requests.append(request)
                 path = request.split(b' ')[1].decode('ascii') if request else None
                 if path:
                     self.requested_paths.append(path)
@@ -246,6 +249,48 @@ def _free_local_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(('127.0.0.1', 0))
         return probe.getsockname()[1]
+
+
+def test_probe_listening_false_not_raised_for_a_non_http_listener(real_socket):
+    """Another daemon on the port answers with something that is not HTTP:
+    http.client raises BadStatusLine, which urllib does not wrap and which
+    used to escape and end the supervisor thread."""
+    server = _FakeHTTPServer(status_line=b'SSH-2.0-OpenSSH_9.0\r\n')
+    try:
+        assert service_runner.probe_listening('http://127.0.0.1:%d' % server.port) is False
+    finally:
+        server.close()
+
+
+def test_probe_listening_false_not_raised_for_a_url_with_illegal_characters():
+    assert service_runner.probe_listening('http://127.0.0.1:1/a b') is False
+
+
+def test_probe_listening_strips_userinfo_and_sends_basic_auth(real_socket):
+    server = _FakeHTTPServer()
+    try:
+        url = 'http://' + 'us%40er' + ':' + 'p%3Aw' + '@127.0.0.1:%d' % server.port
+        assert service_runner.probe_listening(url) is True
+    finally:
+        server.close()
+    request = server.raw_requests[0]
+    assert b'Authorization: Basic ' + base64.b64encode(b'us@er:p:w') in request
+    assert b'Host: 127.0.0.1:%d' % server.port in request
+
+
+def test_probe_listening_does_not_forward_credentials_on_a_redirect(real_socket):
+    target = _FakeHTTPServer()
+    redirect = (b'HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/x\r\n'
+                b'Content-Length: 0\r\n\r\n' % target.port)
+    origin = _FakeHTTPServer(status_line=redirect)
+    try:
+        url = 'http://' + 'user' + ':' + 'pass' + '@127.0.0.1:%d' % origin.port
+        assert service_runner.probe_listening(url) is True
+    finally:
+        origin.close()
+        target.close()
+    assert b'Authorization' in origin.raw_requests[0]
+    assert target.raw_requests and b'Authorization' not in target.raw_requests[0]
 
 
 def test_probe_listening_true_on_first_probe_path_success(real_socket):
@@ -313,10 +358,9 @@ def test_probe_listening_passes_https_url_unmodified_to_urlopen(monkeypatch):
     HTTP-only port fallback for a port-less URL."""
     seen = []
 
-    def fake_urlopen(url, timeout=None):
-        seen.append((url, timeout))
+    def fake_urlopen(request, timeout=None):
+        seen.append((request.full_url, timeout))
         return contextlib.nullcontext()
-
 
     monkeypatch.setattr('urllib.request.urlopen', fake_urlopen)
     assert service_runner.probe_listening('https://example.com', timeout=3.0) is True

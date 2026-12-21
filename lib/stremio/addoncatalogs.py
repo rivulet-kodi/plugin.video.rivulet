@@ -140,7 +140,10 @@ def fetch_addon_catalog(client_or_session, transport_url, type_, id_):
     if requests_mod is None:
         raise AddonError('the "requests" package is required to fetch an addon catalog')
 
-    session = getattr(client_or_session, 'session', client_or_session)
+    # An AddonClient hands each thread its own Session; its shared `.session`
+    # is not safe across the fan-out's worker threads.
+    active = getattr(client_or_session, '_active_session', None)
+    session = active() if callable(active) else getattr(client_or_session, 'session', client_or_session)
     timeout = getattr(client_or_session, 'timeout', 15)
 
     url = validate_transport_url(build_resource_url(transport_url, 'addon_catalog', type_, id_))
@@ -364,7 +367,11 @@ def _version_key(version):
     comparing usefully rather than breaking anything."""
     parts = []
     for segment in str(version or '').split('.'):
-        parts.append((0, int(segment)) if segment.isdecimal() and segment.isascii() else (1, segment))
+        # Bounded: a thousands-of-digits segment makes int() raise on 3.11+.
+        if segment.isdecimal() and segment.isascii() and len(segment) <= 18:
+            parts.append((0, int(segment)))
+        else:
+            parts.append((1, segment))
     return parts
 
 
@@ -400,7 +407,9 @@ def descriptor_state(descriptor, installed_addons):
     identity key for "the same addon" - never by manifest `id`, which
     two unrelated addons are free to reuse.
     """
-    manifest = descriptor.get('manifest') or {}
+    manifest = descriptor.get('manifest')
+    if not isinstance(manifest, dict):
+        manifest = {}
     transport_url = descriptor.get('transportUrl')
 
     installed = None
@@ -410,7 +419,8 @@ def descriptor_state(descriptor, installed_addons):
             break
 
     if installed is not None:
-        installed_version = (installed.get('manifest') or {}).get('version')
+        installed_manifest = installed.get('manifest')
+        installed_version = installed_manifest.get('version') if isinstance(installed_manifest, dict) else None
         if _is_newer(manifest.get('version'), installed_version):
             return STATE_UPDATE_AVAILABLE
         return STATE_INSTALLED

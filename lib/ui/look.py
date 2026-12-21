@@ -279,13 +279,14 @@ def paint_poster_hero(window, item, stack=None, background_id=30000):
     if item is None:
         return
     from lib.ui import home
+    from lib.ui.ratingsched import needs_refresh
 
     title = item.getProperty('hero_title') or item.getLabel() or ''
     if not title and not item.getProperty('sid') and not item.getProperty('hero_logo'):
         return
     meta = item.getProperty('hero_meta') or ''
     facts_raw = item.getProperty('hero_facts') or ''
-    if facts_raw and item.getProperty('facts_done') != '1':
+    if facts_raw and (item.getProperty('facts_done') != '1' or needs_refresh(facts_raw)):
         meta = home._overlay_hero_facts(window, item, meta, facts_raw)
     plot = item.getProperty('hero_plot') or item.getProperty('subtitle') or ''
     backdrop = item.getProperty('fanart') or ''
