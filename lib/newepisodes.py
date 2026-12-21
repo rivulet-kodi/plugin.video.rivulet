@@ -37,7 +37,8 @@ def _is_imdb_id(value):
     digits). Other id schemes have no metahub image to point at."""
     if not isinstance(value, str) or not value.startswith("tt") or len(value) < 3:
         return False
-    return value[2:].isdigit()
+    # isascii(): str.isdigit() is also true for other scripts' digits.
+    return value[2:].isascii() and value[2:].isdigit()
 
 
 def _episode_still(video, series_id):

@@ -373,3 +373,26 @@ def stub_choose(monkeypatch, ctx, answers, capture=None):
         return remaining.pop(0) if remaining is not None else answers
 
     monkeypatch.setattr(ctx.dialogs, 'choose', _choose)
+
+
+@pytest.fixture(autouse=True)
+def _loopback_opener_uses_patched_urlopen(monkeypatch):
+    """The loopback probes go through `build_opener(...).open`; tests fake
+    the network by patching `urllib.request.urlopen`, so route the opener's
+    `open` to whatever `urlopen` currently is (the real `urlopen` builds
+    its own opener, so it keeps the real one)."""
+    import types
+    import urllib.request
+
+    real_urlopen = urllib.request.urlopen
+    real_build_opener = urllib.request.build_opener
+
+    def build_opener(*handlers):
+        def open_(*args, **kwargs):
+            if urllib.request.urlopen is real_urlopen:
+                return real_build_opener(*handlers).open(*args, **kwargs)
+            return urllib.request.urlopen(*args, **kwargs)
+
+        return types.SimpleNamespace(open=open_)
+
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)

@@ -6,6 +6,7 @@ import contextlib
 import io
 import socket
 import struct
+import time
 import urllib.error
 import urllib.request
 
@@ -340,3 +341,31 @@ def test_fifth_connection_is_closed_without_a_response(monkeypatch):
             server._release_connection(request)
     finally:
         server.server_close()
+
+
+def test_a_dripping_connection_is_cut_at_the_connection_deadline(monkeypatch):
+    """The per-read timeout restarts with every byte, so a client sending
+    one byte at a time could hold a connection slot forever."""
+    from lib import pairing
+
+    _allow_localhost(monkeypatch)
+    monkeypatch.setattr(pairing, 'CONNECTION_DEADLINE_SECONDS', 0.3)
+    server = PairServer(PairSession(), _STRINGS, host='127.0.0.1')
+    server.start()
+    try:
+        with socket.create_connection(('127.0.0.1', server.port), timeout=5) as sock:
+            sock.sendall(b'GET / HTTP/1.1\r\n')
+            ended = False
+            for _ in range(40):
+                try:
+                    sock.sendall(b'X')
+                    time.sleep(0.05)
+                except OSError:
+                    ended = True
+                    break
+            if not ended:
+                sock.settimeout(2)
+                ended = sock.recv(4096) == b''
+            assert ended
+    finally:
+        server.close()

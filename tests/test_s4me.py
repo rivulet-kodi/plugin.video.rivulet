@@ -706,3 +706,23 @@ def test_run_script_command_escapes_backslashes_and_quotes():
     command = s4me.run_script_command('C:\\x"y', 1)
 
     assert command.startswith('RunScript("C:\\\\x\\"y')
+
+
+def test_loopback_probes_bypass_a_configured_proxy(monkeypatch):
+    """With `http_proxy` set, urllib's default opener would send the
+    127.0.0.1 probe through the proxy and a healthy bridge would look
+    absent."""
+    import urllib.request
+
+    seen = []
+
+    def _build_opener(*handlers):
+        seen.extend(handlers)
+        return urllib.request.OpenerDirector()
+
+    monkeypatch.setattr(urllib.request, "build_opener", _build_opener)
+    monkeypatch.setenv("http_proxy", "http://proxy.invalid:3128")
+
+    s4me.loopback_opener()
+
+    assert [h.proxies for h in seen if isinstance(h, urllib.request.ProxyHandler)] == [{}]

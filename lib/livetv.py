@@ -249,7 +249,9 @@ def guide_videos(guide_metas, channel_id):
             if not isinstance(video, dict):
                 continue
             key = video.get("id")
-            if key is not None:
+            # Only str/int ids are hashable-by-contract; an add-on's odd id
+            # (a list, a dict) just skips the de-duplication.
+            if isinstance(key, (str, int)):
                 if key in seen:
                     continue
                 seen.add(key)

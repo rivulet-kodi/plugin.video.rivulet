@@ -28,3 +28,8 @@ def test_label_is_unpadded_and_degrades_to_the_title_alone():
     assert _episode_label(1, 3, 'Pilot') == 'S1E3 \u00b7 Pilot'
     assert _episode_label(1, 3, '') == 'S1E3'
     assert _episode_label(None, None, 'Pilot') == 'Pilot'
+
+
+@pytest.mark.parametrize('series_id', ['tt\u0661\u0662\u0663', 'tt\u00b2'])
+def test_still_url_ignores_non_ascii_digit_ids(series_id):
+    assert episode_still_url(series_id, 1, 1) == ''
