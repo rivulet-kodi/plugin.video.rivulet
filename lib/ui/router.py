@@ -155,7 +155,7 @@ def _download_server_binary():
             if deliver_queued_input():
                 raise serverbin.DownloadError('Kodi is shutting down')
         if dialog.iscanceled():
-            raise serverbin.DownloadError('cancelled by user')
+            raise serverbin.DownloadCancelled()
         percent = int(done * 100 / total) if total else 0
         dialog.update(min(percent, 100), L(30061))
 
@@ -168,6 +168,8 @@ def _download_server_binary():
         log('router: server_download: %s' % exc, xbmc.LOGWARNING)
         os_name, arch = serverbin.platform_key()
         notify('%s (%s/%s)' % (L(30064), os_name, arch))
+    except serverbin.DownloadCancelled:
+        log('router: server_download cancelled by the user', xbmc.LOGINFO)
     except serverbin.DownloadError as exc:
         log('router: server_download failed: %s' % exc, xbmc.LOGERROR)
         notify(L(30063))

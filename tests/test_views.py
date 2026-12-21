@@ -1044,6 +1044,21 @@ def test_iter_catalog_pages_notifies_when_the_page_cap_truncates(load_views, mon
     assert str(views._MAX_CATALOG_PAGES) in notices[0] or notices[0]
 
 
+def test_page_cap_toast_is_dropped_once_the_coverflow_is_gone(load_views, monkeypatch):
+    """The walk runs on the paging worker; a toast after the coverflow closed
+    would land on whatever screen the user is on by then."""
+    ctx = load_views()
+    views = ctx.views
+    pages = [_metas(index * 20, 20) for index in range(views._MAX_CATALOG_PAGES + 5)]
+    _wire_data_layer(views, FakeStore(), FakePagingClient(pages))
+    notices = []
+    monkeypatch.setattr(views, 'notify', lambda message, *a, **k: notices.append(message))
+
+    list(views.iter_catalog_pages('t1', 'movie', 'list', catalog=_PAGED_CATALOG, should_stop=lambda: True))
+
+    assert notices == []
+
+
 def test_iter_catalog_pages_does_not_notify_when_the_catalog_ends_naturally(load_views, monkeypatch):
     ctx = load_views()
     views = ctx.views

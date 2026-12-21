@@ -772,6 +772,13 @@ class ModalStackWindow:
             if callable(callback) and not getattr(callback, '_rivulet_input_gated', False):
                 raise TypeError('%s.%s must be decorated with @gated_input' % (cls.__qualname__, name))
 
+    def _reset_for_reopen(self):
+        """Undo what `close()` left behind, before a force-closed screen
+        is reopened. The same Python object is reused, so only `onInit()`
+        runs again: any "closing"/"stopped" flag a screen's `close()` sets
+        stays set unless this resets it. Screens whose `close()` stops a
+        worker or sets such a flag override this (and restart the worker)."""
+
     def doModal(self):
         # A Rivulet screen opening IS phase 3: it cannot be on screen while
         # the player owns the input. Ending the phase here is the safety
@@ -789,6 +796,7 @@ class ModalStackWindow:
                 # mid-playback: nothing should pop a fresh modal window
                 # up in front of a Kodi that is already on its way down.
                 self._closed_for_playback = False
+                self._reset_for_reopen()
                 super().doModal()
         finally:
             _pop_modal_window(self)

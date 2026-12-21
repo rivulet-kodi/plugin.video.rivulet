@@ -17,7 +17,7 @@ asked repaints its hero with it. Nothing here blocks the remote.
 
 import threading
 
-from lib.stremio.addons import USER_AGENT
+from lib.stremio.addons import USER_AGENT, _is_local_host
 
 #: url -> True (an image), False (missing or not an image). Absent: not asked.
 _STATE = {}  # type: dict
@@ -180,30 +180,66 @@ def _run():
                 del _WORKER[:]
 
 
+#: Redirect hops followed per logo URL.
+_MAX_REDIRECTS = 3
+
+
+def _is_public_url(url):
+    """False for a non-http(s) URL or one naming a loopback/private/
+    link-local host: logo URLs come from add-on meta, and the probe must not
+    be steered at the local engine or the user's LAN."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ('http', 'https') or not hostname:
+        return False
+    return not _is_local_host(hostname.lower())
+
+
 def fetch_is_image(url):
-    """True when `url` answers 200/206 with an image. Never raises."""
+    """True when `url` answers 200/206 with an image. Never raises.
+
+    Redirects are followed by hand, each hop checked by `_is_public_url`.
+    """
     try:
         import requests
     except Exception:
         return False
-    try:
-        response = requests.get(
-            url, stream=True, timeout=TIMEOUT_SECONDS, headers={'Range': 'bytes=0-2047', 'User-Agent': USER_AGENT},
-        )
-    except Exception:
-        return False
-    try:
-        if response.status_code not in (200, 206):
+    from urllib.parse import urljoin
+
+    headers = {'Range': 'bytes=0-2047', 'User-Agent': USER_AGENT}
+    for _hop in range(_MAX_REDIRECTS + 1):
+        if not _is_public_url(url):
             return False
-        kind = str(response.headers.get('Content-Type') or '').lower()
-        return kind.startswith('image/')
-    except Exception:
-        return False
-    finally:
         try:
-            response.close()
+            response = requests.get(
+                url, stream=True, timeout=TIMEOUT_SECONDS, headers=headers, allow_redirects=False,
+            )
         except Exception:
-            pass
+            return False
+        try:
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get('Location')
+                if not location:
+                    return False
+                url = urljoin(url, location)
+                continue
+            if response.status_code not in (200, 206):
+                return False
+            kind = str(response.headers.get('Content-Type') or '').lower()
+            return kind.startswith('image/')
+        except Exception:
+            return False
+        finally:
+            try:
+                response.close()
+            except Exception:
+                pass
+    return False
 
 
 def _repaint():

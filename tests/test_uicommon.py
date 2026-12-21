@@ -354,6 +354,26 @@ def test_domodal_reopens_exactly_once_after_being_force_closed_then_stops(load_u
     assert ctx.uicommon._MODAL_WINDOW_STACK == []
 
 
+def test_domodal_resets_the_window_before_each_reopen_only(load_uicommon, monkeypatch):
+    """A screen's close() flags must be undone before the reopen (only
+    onInit re-runs on the reused object), and never on the first open."""
+    ctx = load_uicommon()
+    win = _make_stack_window(ctx.uicommon)
+    events = []
+    monkeypatch.setattr(type(win), '_reset_for_reopen', lambda self: events.append('reset'))
+
+    def fake_super_domodal(self):
+        events.append('open')
+        if events == ['open']:
+            self._closed_for_playback = True
+
+    monkeypatch.setattr(ctx.uicommon.xbmcgui.WindowXMLDialog, 'doModal', fake_super_domodal)
+
+    win.doModal()
+
+    assert events == ['open', 'reset', 'open']
+
+
 def test_domodal_does_not_reopen_a_window_the_user_closed_normally(load_uicommon, monkeypatch):
     ctx = load_uicommon()
     win = _make_stack_window(ctx.uicommon)

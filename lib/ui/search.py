@@ -111,6 +111,11 @@ class SearchWindow(BaseWindow):
         #: keyboard dialog, and one without it a cancelled dialog.
         self._bar_changed = False
 
+    def _reset_for_reopen(self):
+        # `close()` marked the window closing for the forced close; left set,
+        # `_BarProgress` cancels every typed search of the reopened screen.
+        self._closing = False
+
     def close(self):
         # A typed search has no spinner to carry Back: `_BarProgress` stops
         # it on this flag. A pause timer left running would post into a

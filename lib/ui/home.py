@@ -1765,6 +1765,10 @@ def _open_child(window, opener):
     plain Back refreshes Home (`_after_child`), unless Home was closed
     for playback underneath, in which case its reopen does that.
     """
+    if getattr(window, '_loading', False):
+        # A click queued before the spinner and delivered by it. The child's
+        # return would rebuild the rows under the load still running.
+        return False
     window._child_refreshed = False
     if opener():
         window.close()
@@ -3074,6 +3078,8 @@ def _open_signin(window):
     """
     from lib.ui.views import sign_in
 
+    if getattr(window, '_loading', False):
+        return  # see `_open_child`
     sign_in()
     _after_child(window)
 
