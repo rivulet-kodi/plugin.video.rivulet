@@ -239,9 +239,9 @@ class LibraryServer:
         renamed aside (the first rotation), truncating the new live name
         (`.1`) back to zero via a plain `os.truncate()` by path has the
         exact same effect as ServerProcess's same-inode ftruncate() --
-        there is no writer-owned Python fd to keep undisturbed here, and
-        for the same reason no Windows open-file fallback after the rename:
-        no handle of ours keeps it from succeeding."""
+        there is no writer-owned Python fd to keep undisturbed here.
+        `logrotate.rotate_live_log()` still hands back `log_path` when the
+        rename itself failed, and that is truncated by path the same way."""
         now = time.monotonic()
         if not logrotate.check_due(self._last_rotate_check, now):
             return

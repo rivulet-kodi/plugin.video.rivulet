@@ -57,6 +57,10 @@ PROBE_TIMEOUT = 2.0
 
 # Restart backoff schedule for a crashing child: 5s, 10s, 30s, then capped at 30s.
 RESTART_BACKOFF = (5, 10, 30)
+#: Wait before retrying a settings-restart stop that raised (an unkillable
+#: child): each attempt can itself block for 2x the stop grace and logs an
+#: error, so it must not run on every 1 s sleep slice.
+RESTART_STOP_RETRY_INTERVAL = 30.0
 
 # Backoff schedule for a failing binary download attempt: retry after
 # 30s, 60s, then every 5 minutes -- recovers automatically from a
@@ -424,7 +428,11 @@ def probe_listening(server_url, timeout=PROBE_TIMEOUT):
         return False
     for path in PROBE_PATHS:
         try:
-            request = urllib.request.Request(base + path, headers=headers)
+            request = urllib.request.Request(base + path)
+            for name, value in headers.items():
+                # Unredirected: credentials for this host must not follow a
+                # redirect to another one.
+                request.add_unredirected_header(name, value)
             with urllib.request.urlopen(request, timeout=timeout):
                 pass
             return True
@@ -1652,6 +1660,11 @@ class LoopState:
         # server" note is logged once per change, not once per tick:
         # None (unknown yet), "embedded", "external" or "disabled".
         self.server_mode = None
+        # A settings restart whose stop() raised: the consumed
+        # `restart_requested` is carried here, retried once the clock
+        # reaches `restart_retry_at` (not on every tick).
+        self.restart_pending = False
+        self.restart_retry_at = None
 
     def reset_download(self):
         self.download_backoff_idx = 0
@@ -1908,15 +1921,21 @@ class Supervisor:
 
         if self.monitor.restart_requested:
             self.monitor.restart_requested = False
+            state.restart_pending = True
+            state.restart_retry_at = None
+        if state.restart_pending:
+            if state.restart_retry_at is not None and self._clock() < state.restart_retry_at:
+                return
             if state.proc is not None:
                 self._info("settings changed, restarting embedded server")
                 if not self._stop_process(state.proc):
                     # The old engine is still alive with the stale settings:
-                    # keep the restart pending so the next tick retries the
-                    # stop instead of leaving it running for the session.
-                    self.monitor.restart_requested = True
+                    # retry the stop later instead of leaving it running for
+                    # the session (or hammering it every tick).
+                    state.restart_retry_at = self._clock() + RESTART_STOP_RETRY_INTERVAL
                     return
                 state.proc = None
+            state.restart_pending = False
             state.backoff_idx = 0
             state.server_mode = None
             state.notified_missing = False

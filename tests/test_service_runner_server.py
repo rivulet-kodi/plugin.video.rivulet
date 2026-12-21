@@ -278,6 +278,21 @@ def test_probe_listening_strips_userinfo_and_sends_basic_auth(real_socket):
     assert b'Host: 127.0.0.1:%d' % server.port in request
 
 
+def test_probe_listening_does_not_forward_credentials_on_a_redirect(real_socket):
+    target = _FakeHTTPServer()
+    redirect = (b'HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/x\r\n'
+                b'Content-Length: 0\r\n\r\n' % target.port)
+    origin = _FakeHTTPServer(status_line=redirect)
+    try:
+        url = 'http://' + 'user' + ':' + 'pass' + '@127.0.0.1:%d' % origin.port
+        assert service_runner.probe_listening(url) is True
+    finally:
+        origin.close()
+        target.close()
+    assert b'Authorization' in origin.raw_requests[0]
+    assert target.raw_requests and b'Authorization' not in target.raw_requests[0]
+
+
 def test_probe_listening_true_on_first_probe_path_success(real_socket):
     server = _FakeHTTPServer(respond_to=service_runner.PROBE_PATHS[0])
     try:

@@ -270,8 +270,9 @@ def test_restart_request_resets_state(tmp_path):
     assert sup.monitor.restart_requested is False
 
 
-def test_failed_stop_keeps_the_settings_restart_pending(tmp_path):
-    sup = make(tmp_path)
+def test_failed_stop_retries_the_settings_restart_after_a_backoff(tmp_path):
+    now = [100.0]
+    sup = make(tmp_path, clock=lambda: now[0])
     proc = Proc(stop_error=RuntimeError("wedged"))
     sup.state.proc = proc
     sup.state.backoff_idx = 2
@@ -279,12 +280,18 @@ def test_failed_stop_keeps_the_settings_restart_pending(tmp_path):
 
     sup.tick_progress_and_restart(sup.state)
 
-    assert sup.state.proc is proc
-    assert sup.monitor.restart_requested is True
+    assert sup.state.proc is proc and proc.stops == 1
+    assert sup.monitor.restart_requested is False  # does not wake the sleep every slice
+
+    now[0] += sr.RESTART_STOP_RETRY_INTERVAL - 1
+    sup.tick_progress_and_restart(sup.state)
+    assert proc.stops == 1  # still backing off
+
+    now[0] += 1
     proc.stop_error = None
     sup.tick_progress_and_restart(sup.state)
-    assert sup.state.proc is None and proc.stops == 2
-    assert sup.monitor.restart_requested is False
+    assert proc.stops == 2 and sup.state.proc is None
+    assert sup.state.backoff_idx == 0 and not sup.state.restart_pending
 
 
 def test_run_survives_a_stray_exception_from_dispatch(tmp_path):

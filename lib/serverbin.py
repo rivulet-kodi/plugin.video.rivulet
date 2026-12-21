@@ -59,7 +59,7 @@ DOWNLOAD_CHUNK_SIZE = 64 * 1024
 #: notice Kodi's abort while blocked in a socket call, and Kodi force-kills
 #: a script that outlives its abort by ~5s. Both are per-attempt, and a
 #: timed-out attempt is retried (resuming the `.part` file).
-REQUEST_TIMEOUT = (4, 8)
+REQUEST_TIMEOUT = (4, 15)
 DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_BACKOFF = 2.0
 VERIFY_TIMEOUT = 15
@@ -457,6 +457,13 @@ def _hash_file(path):
     return digest
 
 
+def _resume_accepted(resp, offset):
+    """True when the 206 `resp` has a Content-Range starting at `offset`, so
+    its body continues the partial file exactly where it stopped."""
+    content_range = resp.headers.get("Content-Range") or ""
+    return content_range.startswith("bytes %d-" % offset)
+
+
 def _download_attempt(url, dest_path, progress_cb, resume):
     """One download attempt; with `resume` it continues the existing
     `dest_path` (left by an earlier attempt or an aborted run) via an HTTP
@@ -473,10 +480,18 @@ def _download_attempt(url, dest_path, progress_cb, resume):
     if offset:
         headers["Range"] = "bytes=%d-" % offset
     resp = requests.get(url, headers=headers, stream=True, timeout=REQUEST_TIMEOUT)
+    status = getattr(resp, "status_code", 200)
+    if offset and (status == 416 or (status == 206 and not _resume_accepted(resp, offset))):
+        # 416: the `.part` is already complete or longer than the asset.
+        # A 206 for another offset cannot be appended to it either. Start
+        # over from byte 0.
+        resp.close()
+        offset = 0
+        resp = requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=REQUEST_TIMEOUT)
     try:
         resp.raise_for_status()
         if offset and getattr(resp, "status_code", 200) != 206:
-            offset = 0  # server ignored Range: restart from scratch
+            offset = 0  # server ignored Range (200): it sends the whole file
         try:
             content_length = int(resp.headers.get("Content-Length"))
         except (AttributeError, TypeError, ValueError):
@@ -753,7 +768,12 @@ def install_binary(dest_dir, progress_cb=None, sleep_fn=None):
     expected_sha256 = asset["sha256"]
 
     os.makedirs(dest_dir, exist_ok=True)
-    archive_path = os.path.join(dest_dir, ".stremio-server" + PART_SUFFIX)
+    # Named after the pinned digest: a `.part` left by another SERVER_TAG or
+    # asset must never be resumed into this one (its bytes would be spliced
+    # into a download that then fails the checksum).
+    archive_name = ".stremio-server-%s%s" % (expected_sha256[:12].lower(), PART_SUFFIX)
+    archive_path = os.path.join(dest_dir, archive_name)
+    _remove_stale_archives(dest_dir, archive_name)
 
     keep_archive = False
     try:
@@ -809,6 +829,18 @@ def install_binary(dest_dir, progress_cb=None, sleep_fn=None):
 
     _write_stamp(dest_dir, TAG_STAMP_NAME)
     return final_path
+
+
+def _remove_stale_archives(dest_dir, keep_name):
+    """Delete download leftovers of other assets (and the pre-digest
+    `.stremio-server.part` name)."""
+    try:
+        names = os.listdir(dest_dir)
+    except OSError:
+        return
+    for name in names:
+        if name != keep_name and name.startswith(".stremio-server") and name.endswith(PART_SUFFIX):
+            _safe_remove(os.path.join(dest_dir, name))
 
 
 def _read_stamp(dest_dir, name):
