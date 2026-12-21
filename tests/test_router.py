@@ -946,3 +946,16 @@ def test_pair_key_unknown_setting_falls_back_without_writing(load_router, monkey
     ])
     ctx.router.run()
     assert called == ['picker']
+
+
+def test_skip_segments_about_shows_the_odbl_attribution(load_router, monkeypatch):
+    ctx = load_router(localized={30695: 'About', 30694: 'Contains data from SkipDB', 30697: 'Read only'})
+    monkeypatch.setattr(sys, 'argv', ['plugin://x/', '7', '?action=skip_segments_about'])
+    shown = []
+    import xbmcgui
+    monkeypatch.setattr(xbmcgui.Dialog, 'ok', lambda self, heading, message: shown.append((heading, message)),
+                        raising=False)
+
+    ctx.router.run()
+
+    assert shown == [('About', 'Contains data from SkipDB[CR][CR]Read only')]

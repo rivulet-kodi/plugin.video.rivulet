@@ -777,7 +777,7 @@ def _context_key(context):
     return (context.get("type"), context.get("id"), context.get("video_id"), context.get("started_at"))
 
 
-def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spawn_fn=None):  # noqa: C901 - legacy; ratchet
+def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spawn_fn=None, skip=None):  # noqa: C901 - legacy; ratchet
     """Return an `xbmc.Player` subclass instance reporting playback
     progress for Rivulet-originated playback only, and performing the
     one-shot resume seek `lib.ui.player` queues via
@@ -815,6 +815,14 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
     restarts, the abort check) and Kodi's playback callbacks, none of
     which may stall behind a slow account server. `drain_pushes()` lets
     shutdown give a queued final push a bounded moment to finish.
+
+    `skip` is the optional `lib.skipcontrol.SkipController` of the
+    intro/recap/credits skipping: begun when a Rivulet (non-live) playback
+    is accepted, ticked from `sample_if_playing()` with the position, ended
+    on every terminal callback (after the final flush, which still reads the
+    playback's credits start from it) and whenever Kodi no longer plays a
+    video (button only), since a stop callback lands after `CloseFile()`
+    returned and the button must not hang over the closed player meanwhile.
     """
 
     spawn = spawn_fn or _spawn_push_worker
@@ -877,6 +885,11 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             self._last_sample = None
             self._push_mark = _PersistedMark(now)
             self._progressed = False
+            if skip is not None:
+                if context.get("live"):
+                    skip.end()
+                else:
+                    skip.begin(context, self._total_seconds())
             if context.get("live"):
                 # A channel is recorded as watched as soon as it starts, not
                 # up to a push interval after the previous playback's push.
@@ -896,6 +909,12 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             # nothing (or 0).
             self._remember_sample(context, position_ms=offset_ms)
 
+        def _total_seconds(self):
+            try:
+                return self.getTotalTime()
+            except Exception:  # noqa: BLE001 - an unknown duration only weakens the segment checks
+                return 0
+
         def onPlayBackPaused(self):
             self._remember_sample()
 
@@ -911,6 +930,27 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             `PLAYBACK_SAMPLE_INTERVAL` so the cadence of `_last_sample` does
             not depend on which supervision branch picked the interval."""
             return self._accepted_key is not None
+
+        def wants_fast_poll(self):
+            """True while the skip button is up or about to be, so
+            `Supervisor.run` samples every `SKIP_POLL_INTERVAL` instead of
+            `PLAYBACK_SAMPLE_INTERVAL`."""
+            return skip is not None and skip.wants_fast_poll()
+
+        def close_overlay(self):
+            """Drop the skip state and close its button (shutdown)."""
+            if skip is not None:
+                skip.end()
+
+        def _skip_tick(self):
+            if skip is None or not skip.active():
+                return
+            try:
+                position_s = self.getTime()
+            except Exception as exc:  # noqa: BLE001 - a failed read only skips one tick
+                log_fn(xbmc_module.LOGDEBUG, "skip position read failed: %r" % (exc,))
+                return
+            skip.tick(position_s, self.seekTime)
 
         def _remember_sample(self, context=None, position_ms=None):
             """Refresh `_last_sample` (memory only: no local write, no push)
@@ -987,6 +1027,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                     owns_context = not self.isPlaying()
                 except Exception:  # noqa: BLE001 - unknown -> keep the context; the age check still sweeps it
                     owns_context = False
+            if skip is not None:
+                skip.end()
             self._accepted_key = None
             self._last_sample = None
             self._last_local_write_at = None
@@ -1015,6 +1057,10 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             except Exception:  # noqa: BLE001 - isPlayingVideo() must never crash the service loop
                 playing = False
             if not playing:
+                if skip is not None:
+                    # The segments stay: the terminal callback is still to
+                    # come and its final push reads the credits start.
+                    skip.hide_overlay()
                 return
             context = store.get_now_playing()
             if context is None:
@@ -1025,6 +1071,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                     store.set_now_playing(None)
                     store.set_resume_offset_ms(None)
                 return
+            self._skip_tick()
             self._flush(context, final=False)
 
         def _flush(self, context, final, failed=False):
@@ -1132,7 +1179,9 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             whether the playback progressed and failed (the credits advance
             of `item_state_update`)."""
             now = datetime.datetime.now(datetime.timezone.utc)
-            job = (context, position_ms, duration_ms, now, self._push_mark, final, self._progressed, failed)
+            outro_start_ms = skip.outro_start_ms() if skip is not None else None
+            job = (context, position_ms, duration_ms, now, self._push_mark, final, self._progressed, failed,
+                   outro_start_ms)
             with self._push_lock:
                 if self._push_running:
                     if final or not self._push_jobs:
@@ -1171,7 +1220,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             return self._push_idle.wait(timeout)
 
         def _push(self, context, position_ms, duration_ms, sampled_at, mark, final=False,
-                  progressed=False, failed=False):
+                  progressed=False, failed=False, outro_start_ms=None):
             """Best-effort `datastorePut`, run on the worker thread: only
             when logged in AND the 'sync_progress' setting is on. A failure
             here is logged and swallowed -- `_flush` above has already
@@ -1223,6 +1272,7 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                         base, position_ms, duration_ms, video_id=context.get("video_id"),
                         video_ids=context.get("video_ids"), next_video_id=context.get("next_video_id"),
                         elapsed_ms=elapsed_ms, speed=speed, final=final, progressed=progressed, failed=failed,
+                        outro_start_ms=outro_start_ms,
                     )
                 api.datastore_put(auth["authKey"], [merged])
                 if mark is not None:
@@ -1231,7 +1281,8 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 log_fn(xbmc_module.LOGWARNING, "library push failed: %r" % (exc,))
                 return
             if not live and library.credits_reached(position_ms, duration_ms, final=final,
-                                                     progressed=progressed, failed=failed):
+                                                     progressed=progressed, failed=failed,
+                                                     outro_start_ms=outro_start_ms):
                 self._settle_finished_progress(context, duration_ms, sampled_at)
 
         def _settle_finished_progress(self, context, duration_ms, sampled_at):
@@ -1528,6 +1579,12 @@ SLEEP_SLICE_SECONDS = 1.0
 #: whatever interval the supervision branch picked (10 s external server,
 #: 300 s latched platform, minutes during a binary download).
 PLAYBACK_SAMPLE_INTERVAL = 2.0
+
+#: Cadence while the skip button is up or a segment is about to start
+#: (`_RivuletPlayer.wants_fast_poll`): half a second keeps the button within
+#: a moment of the segment's start without a busy loop, and it lasts only
+#: as long as the position is near a segment.
+SKIP_POLL_INTERVAL = 0.5
 
 #: Longest `Supervisor.shutdown()` waits for the progress player's push
 #: worker: long enough for one API round trip on a healthy link, short
@@ -2268,7 +2325,8 @@ class Supervisor:
 
                 interval = self._autoload_interval(interval)
                 if self.progress_player.is_sampling():
-                    interval = min(interval, PLAYBACK_SAMPLE_INTERVAL)
+                    interval = min(interval, SKIP_POLL_INTERVAL if self.progress_player.wants_fast_poll()
+                                   else PLAYBACK_SAMPLE_INTERVAL)
                 if self._sleep(interval):
                     break
         finally:
@@ -2300,6 +2358,11 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001 - shutdown must continue regardless
             self._warn("s4me bridge shutdown failed: %r" % (exc,))
 
+        try:
+            self.progress_player.close_overlay()
+        except Exception as exc:  # noqa: BLE001 - shutdown must continue regardless
+            self._warn("skip overlay close failed: %r" % (exc,))
+
         # Before the blocking engine stop: Kodi gives the whole script 5 s
         # (`PYTHON_SCRIPT_TIMEOUT`) and then injects SystemExit, and the
         # engine drain alone is measured at about 5 s with a stream open, so
@@ -2316,6 +2379,25 @@ class Supervisor:
         if self.state.proc is not None:
             self._info("shutting down embedded server")
             self._stop_process(self.state.proc)
+
+
+def _build_skip_controller(addon, notify, log, warning_level):
+    """The `SkipController` of intro/recap/credits skipping with its Kodi
+    overlay, or None when it cannot be built: the service must come up
+    without it, as it did before skipping existed."""
+    try:
+        from lib.skipcontrol import SkipController
+        from lib.ui.skipoverlay import SkipOverlay
+
+        return SkipController(
+            lambda key, default: _settings.setting_bool(addon, key, default),
+            SkipOverlay(addon),
+            notify,
+            lambda message: log(warning_level, message),
+        )
+    except Exception as exc:  # noqa: BLE001 - skipping is optional; never keep the service from starting
+        log(warning_level, "skip segments unavailable: %r" % (exc,))
+        return None
 
 
 def main():
@@ -2360,7 +2442,8 @@ def main():
 
     store = Store(profile_dir)
     sync_enabled = lambda: _settings.setting_bool(addon, "sync_progress", True)  # noqa: E731
-    progress_player = build_progress_player(xbmc, store, StremioAPI(), log, sync_enabled)
+    skip = _build_skip_controller(addon, notify, log, xbmc.LOGWARNING)
+    progress_player = build_progress_player(xbmc, store, StremioAPI(), log, sync_enabled, skip=skip)
     # Own client: the player pushes from Kodi's callback thread too, and a
     # requests.Session is not safe to share across threads.
     abort_monitor = xbmc.Monitor()

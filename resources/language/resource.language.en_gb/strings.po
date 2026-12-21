@@ -1643,3 +1643,71 @@ msgstr ""
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr ""
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr ""
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr ""
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr ""
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr ""
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr ""
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr ""
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr ""
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr ""
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr ""
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr ""
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
+msgstr ""
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr ""
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr ""
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr ""
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr ""
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr ""
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr ""

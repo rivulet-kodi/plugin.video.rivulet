@@ -1643,3 +1643,71 @@ msgstr "仅显示名称中标明 FEL 的片源。若没有,则显示全部片源
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "因大小限制而隐藏的 Dolby Vision FEL/P7 片源:%d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "跳过片头"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "跳过前情提要"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "跳过片尾"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "跳到片尾彩蛋"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "已跳过片头"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "已跳过前情提要"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "片头、前情提要和片尾"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "显示跳过按钮"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "自动跳过片头和前情提要"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "用片尾判断下一集和已观看状态"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
+msgstr "在片头、前情提要或片尾播放时显示“跳过片头”“跳过前情提要”或“跳过片尾”按钮。时间来自社区数据库 SkipDB 和 IntroDB，只会向它们发送作品的 IMDb ID 和视频时长。"
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "片头和前情提要第一次开始时自动跳过，并显示简短提示。片尾绝不会自动跳过。"
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "在片尾开始时而不是文件结束时启动下一集倒计时，并从那时起将该集视为已看完。片尾未知时不会有任何变化。"
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "包含来自 SkipDB (skipdb.tv) 和 IntroDB (introdb.app) 的数据，依据 ODbL 提供。"
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "关于跳过数据"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "片头、前情提要和片尾时间的来源。"
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet 只读取这些数据库，不会提交任何内容，也不保留副本。"

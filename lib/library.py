@@ -86,6 +86,12 @@ WATCHED_THRESHOLD_RATIO = 0.7
 #: record to it (`advance_to_video`). See `merge_playback`.
 CREDITS_THRESHOLD_RATIO = 0.9
 
+#: Slack on a known credits start (`credits_reached`'s `outro_start_ms`):
+#: the position of the final sample is up to a polling interval old, and a
+#: crowd-sourced start is only ever accurate to about this. It makes an
+#: episode easier to finish, never harder: it widens the outro rule only.
+OUTRO_TOLERANCE_MS = 3000
+
 #: `LibraryItem::advance_to_video` (library_item.rs:144-153) parks the
 #: pointer on the next video with `timeOffset = 1` (a millisecond), not 0:
 #: Continue Watching needs an offset above zero to list the item
@@ -257,7 +263,7 @@ def _elapsed_since(previous_iso, now_iso):
     return max(0, int(delta.total_seconds() * MS_PER_SECOND))
 
 
-def credits_reached(position_ms, duration_ms, *, final, progressed, failed):
+def credits_reached(position_ms, duration_ms, *, final, progressed, failed, outro_start_ms=None):
     """Whether a push finishes the playback it ends: stremio-core's
     `item_state_update` condition (player.rs:1448-1491, 5cddc90a) --
     the last push of a playback that progressed, did not fail and stopped
@@ -271,16 +277,26 @@ def credits_reached(position_ms, duration_ms, *, final, progressed, failed):
     near its beginning would otherwise be read as having just finished it.
     The service also reads this after a successful push to settle the
     device's own progress row (`_RivuletPlayer._push`), which is why it is
-    a function of the sample alone."""
-    return bool(
-        final and progressed and not failed and duration_ms > 0
-        and position_ms > duration_ms * CREDITS_THRESHOLD_RATIO
-    )
+    a function of the sample alone (and of the credits start of the same
+    playback, below).
+
+    `outro_start_ms` is the validated start of this playback's credits
+    (`lib.skipsegments`), when a provider knew one. The credits have then
+    been reached once the sample is within `OUTRO_TOLERANCE_MS` of it, OR
+    past the ratio above, whichever comes first: a known outro can only
+    make an episode easier to finish than the ratio alone, never harder.
+    DEVIATION from stremio-core, which has no outro data and only the
+    ratio (`CREDITS_THRESHOLD_COEF`)."""
+    if not (final and progressed and not failed and duration_ms > 0):
+        return False
+    if position_ms > duration_ms * CREDITS_THRESHOLD_RATIO:
+        return True
+    return outro_start_ms is not None and position_ms >= outro_start_ms - OUTRO_TOLERANCE_MS
 
 
 def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
                    video_ids=None, next_video_id=None, elapsed_ms=None, speed=1,
-                   final=False, progressed=False, failed=False):
+                   final=False, progressed=False, failed=False, outro_start_ms=None):
     """Return a NEW LibraryItem dict (`item` is never mutated) merging
     one playback sample into `item['state']`. It follows stremio-core's
     `ActionPlayer::TimeChanged` handler (src/models/player.rs:676-790,
@@ -330,8 +346,10 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
     7. `final` (the last push of a playback: stop, end or a video
        change): `item_state_update`. When the playback `progressed`, did
        not `fail`, the duration is known and the FINAL SAMPLE is past
-       `CREDITS_THRESHOLD_RATIO` of it (:func:`credits_reached`; the
-       retained `timeOffset` of step 4 is not consulted), `timeOffset`
+       `CREDITS_THRESHOLD_RATIO` of it, or within `OUTRO_TOLERANCE_MS` of
+       the playback's known credits start `outro_start_ms`
+       (:func:`credits_reached`; the retained `timeOffset` of step 4 is not
+       consulted), `timeOffset`
        becomes 0 and, with
        a `next_video_id` (the caller's `binge.next_video`, which is
        upstream's `MetaItem::next_video`), `advance_to_video` runs:
@@ -421,7 +439,8 @@ def merge_playback(item, position_ms, duration_ms, video_id=None, now=None, *,
     if result.get('removed'):
         result['temp'] = True
 
-    if credits_reached(position_ms, duration_ms, final=final, progressed=progressed, failed=failed):
+    if credits_reached(position_ms, duration_ms, final=final, progressed=progressed, failed=failed,
+                       outro_start_ms=outro_start_ms):
         state['timeOffset'] = 0
         if next_video_id:
             state['video_id'] = next_video_id

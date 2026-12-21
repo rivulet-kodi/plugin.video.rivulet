@@ -941,3 +941,32 @@ def test_an_advanced_record_is_not_a_local_resume_entry():
     item = _series_item(video_id="tt1:1:2", timeOffset=1, duration=100000)
     item["name"] = "Show"
     assert library.progress_from_library_item(item) is None
+
+
+# --- credits_reached with a known credits start ------------------------------
+
+
+@pytest.mark.parametrize('position,outro,expected', [
+    (50000, None, False),                 # ratio only: 50 % of 100 s
+    (91000, None, True),
+    (90000, None, False),                 # strictly past the ratio
+    (70000, 70000, True),
+    (67000, 70000, True),                 # within the tolerance
+    (66999, 70000, False),
+    (95000, 70000, True),                 # the ratio still applies past the credits
+    (50000, 95000, False),                # a late outro never un-finishes what the ratio finished ...
+    (91000, 95000, True),                 # ... so it can only make finishing easier
+])
+def test_credits_reached_with_and_without_an_outro_start(position, outro, expected):
+    assert library.credits_reached(position, 100000, final=True, progressed=True, failed=False,
+                                   outro_start_ms=outro) is expected
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'final': False, 'progressed': True, 'failed': False},
+    {'final': True, 'progressed': False, 'failed': False},
+    {'final': True, 'progressed': True, 'failed': True},
+])
+def test_an_outro_start_never_overrides_the_other_conditions(kwargs):
+    assert library.credits_reached(90000, 100000, outro_start_ms=70000, **kwargs) is False
+    assert library.credits_reached(90000, 0, final=True, progressed=True, failed=False, outro_start_ms=0) is False

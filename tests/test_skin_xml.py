@@ -79,7 +79,7 @@ def test_skin_file_discovery_finds_every_window():
     """Guards every other test in this file: a glob that silently matches
     nothing would make every rule below pass by scanning zero files."""
     paths = _skin_files()
-    expected = 13
+    expected = 14
     assert len(paths) == expected, 'expected %d window XMLs in %s, found %d: %s' % (expected, _SKIN_DIR, len(paths), paths)
 
 

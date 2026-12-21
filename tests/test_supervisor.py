@@ -91,6 +91,12 @@ class Player:
     def is_sampling(self):
         return self.sampling
 
+    def wants_fast_poll(self):
+        return False
+
+    def close_overlay(self):
+        pass
+
     def sample_if_playing(self):
         self.samples += 1
         if self.error:

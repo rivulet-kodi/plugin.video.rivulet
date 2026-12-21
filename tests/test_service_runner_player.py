@@ -140,7 +140,7 @@ def _fresh_context():
 
 
 @contextlib.contextmanager
-def _progress_player_env(store, api, sync_enabled=True, spawn_fn=None):
+def _progress_player_env(store, api, sync_enabled=True, spawn_fn=None, skip=None):
     """Builds one `build_progress_player()` instance against the shared
     fake `xbmc` module, with a plain list-based log recorder (`logs`)
     instead of a real `xbmc.log()` -- no full `main()` loop involved.
@@ -155,7 +155,7 @@ def _progress_player_env(store, api, sync_enabled=True, spawn_fn=None):
 
         player = service_runner.build_progress_player(
             xbmc_mod, store, api, log_fn, lambda: sync_enabled,
-            spawn_fn=spawn_fn or (lambda target: target()),
+            spawn_fn=spawn_fn or (lambda target: target()), skip=skip,
         )
         yield ctx.env, player, logs
 
@@ -170,7 +170,7 @@ def test_main_wires_sync_progress_through_pure_setting_bool(monkeypatch, tmp_pat
     `False` instead of falling back to the True default)."""
     captured = {}
 
-    def fake_build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spawn_fn=None):
+    def fake_build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spawn_fn=None, skip=None):
         captured['sync_enabled_fn'] = sync_enabled_fn
         return object()
 
@@ -1532,3 +1532,119 @@ def test_onavstarted_rejects_a_context_past_the_matched_limit_even_for_the_same_
         player.getPlayingFile = lambda: 'https://a.example/v.mp4'
         player.onAVStarted()
     assert env.player_seek_calls == []
+
+
+# ===========================================================================
+# Skip segments: the SkipController wired into the progress player
+# ===========================================================================
+
+
+class _FakeSkip:
+    """The `SkipController` surface the progress player drives."""
+
+    def __init__(self, outro_start_ms=None, fast=False):
+        self.calls = []
+        self._outro = outro_start_ms
+        self._fast = fast
+        self._active = False
+
+    def begin(self, context, duration_s):
+        self.calls.append(('begin', context['id'], duration_s))
+        self._active = True
+
+    def end(self):
+        self.calls.append(('end',))
+        self._active = False
+
+    def hide_overlay(self):
+        self.calls.append(('hide',))
+
+    def active(self):
+        return self._active
+
+    def tick(self, position_s, seek):
+        self.calls.append(('tick', position_s))
+        seek(99.0)
+
+    def outro_start_ms(self):
+        return self._outro
+
+    def wants_fast_poll(self):
+        return self._fast
+
+
+def test_skip_controller_follows_the_playback_lifecycle():
+    skip = _FakeSkip()
+    store = _FakeProgressStore(now_playing=_CONTEXT)
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False, skip=skip) as (env, player, _logs):
+        env.player_get_total_time = 100.0
+        env.player_is_playing = True
+        player.onAVStarted()
+        env.player_get_time = 12.0
+        player.sample_if_playing()
+        player.onPlayBackEnded()
+        assert player.wants_fast_poll() is False
+        skip._fast = True
+        assert player.wants_fast_poll() is True
+        player.close_overlay()
+    assert skip.calls[0] == ('begin', 'tt1', 100.0)
+    assert ('tick', 12.0) in skip.calls
+    assert skip.calls[-1] == ('end',) and skip.calls.count(('end',)) >= 2
+
+
+def test_skip_seek_goes_through_the_player(monkeypatch):
+    skip = _FakeSkip()
+    store = _FakeProgressStore(now_playing=_CONTEXT)
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False, skip=skip) as (env, player, _logs):
+        seeks = []
+        monkeypatch.setattr(type(player), 'seekTime', lambda self, seconds: seeks.append(seconds), raising=False)
+        env.player_get_total_time = 100.0
+        env.player_is_playing = True
+        player.onAVStarted()
+        player.sample_if_playing()
+    assert seeks == [99.0]
+
+
+def test_overlay_is_hidden_when_kodi_stops_playing_but_the_segments_survive_for_the_final_push():
+    skip = _FakeSkip()
+    store = _FakeProgressStore(now_playing=_CONTEXT)
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False, skip=skip) as (env, player, _logs):
+        env.player_get_total_time = 100.0
+        env.player_is_playing = True
+        player.onAVStarted()
+        env.player_is_playing = False
+        player.sample_if_playing()
+    assert ('hide',) in skip.calls and ('end',) not in skip.calls
+
+
+def test_live_playback_does_not_start_skip_segments():
+    skip = _FakeSkip()
+    context = dict(_CONTEXT, live=True)
+    store = _FakeProgressStore(now_playing=context)
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False, skip=skip) as (_env, player, _logs):
+        player.onAVStarted()
+    assert not any(call[0] == 'begin' for call in skip.calls)
+
+
+def test_known_credits_start_finishes_an_episode_stopped_there_even_below_the_ratio():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True, skip=_FakeSkip(outro_start_ms=70000)) as (env, player, _):
+        player.onAVStarted()
+        _play_through(env, player, [2.0, 68.0])  # 68 s of 100 s: under 0.9, within 3 s of the credits
+        player.onPlayBackStopped()
+    final = api.datastore_put_calls[-1][2][0]['state']
+    assert final['video_id'] == 'tt1:1:2' and final['timeOffset'] == 1
+
+
+def test_without_a_known_credits_start_the_same_stop_is_not_finished():
+    context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+    store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+    api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+    with _progress_player_env(store, api, sync_enabled=True, skip=_FakeSkip(outro_start_ms=None)) as (env, player, _):
+        player.onAVStarted()
+        _play_through(env, player, [2.0, 68.0])
+        player.onPlayBackStopped()
+    final = api.datastore_put_calls[-1][2][0]['state']
+    assert final['video_id'] == 'tt1:1:1'

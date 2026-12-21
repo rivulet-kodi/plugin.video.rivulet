@@ -366,10 +366,13 @@ class _CountdownWindow(xbmcgui.WindowXMLDialog):
 
     def onAction(self, action):
         # Deliberately NOT gated by `uicommon.input_suppressed()`, unlike
-        # `_TransientDialog`: the countdown is a phase-3 screen (it runs
-        # after an episode ended and the player is gone) and must always
-        # take Back/OK. It also never exists during phase 2, so there is
-        # no stale player-era input for it to swallow.
+        # `_TransientDialog`: the countdown must always take Back/OK. It
+        # normally runs in phase 3, after an episode ended and the player is
+        # gone; the one phase-2 use is the credits countdown
+        # (`lib.outrobinge`), opened on purpose over the playing video,
+        # where it is the only screen that owns the input and so is the one
+        # to answer it. No stale player-era input is left for it to swallow
+        # either way: it is created after the handoff's queue was drained.
         action_id = action.getId()
         if action_id in BACK_ACTIONS:
             self._canceled = True

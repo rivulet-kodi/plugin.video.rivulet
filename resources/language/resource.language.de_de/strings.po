@@ -1643,3 +1643,71 @@ msgstr "Zeigt nur Quellen, deren Name FEL nennt. Gibt es keine, werden alle Quel
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "Durch das Größenlimit ausgeblendete Dolby-Vision-FEL/P7-Quellen: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "Intro überspringen"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "Rückblick überspringen"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "Abspann überspringen"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "Zur Post-Credits-Szene springen"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "Intro übersprungen"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "Rückblick übersprungen"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "Intros, Rückblicke und Abspann"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "Überspringen-Schaltflächen anzeigen"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "Intros und Rückblicke automatisch überspringen"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "Abspann für nächste Folge und Gesehen-Status nutzen"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
+msgstr "Zeigt eine Schaltfläche „Intro überspringen“, „Rückblick überspringen“ oder „Abspann überspringen“ an. Die Zeiten stammen aus den Community-Datenbanken SkipDB und IntroDB; gesendet werden nur die IMDb-ID des Titels und die Dauer des Videos."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "Überspringt Intros und Rückblicke beim ersten Beginn selbstständig und zeigt einen kurzen Hinweis. Der Abspann wird nie automatisch übersprungen."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "Startet den Countdown zur nächsten Folge, wenn der Abspann beginnt statt am Dateiende, und zählt die Folge ab dort als gesehen. Ohne bekannten Abspann ändert sich nichts."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "Enthält Daten von SkipDB (skipdb.tv) und IntroDB (introdb.app), verfügbar unter der ODbL."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "Über die Überspringen-Daten"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "Woher die Zeiten für Intro, Rückblick und Abspann stammen."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet liest diese Datenbanken nur. Es übermittelt nichts und speichert keine Kopie."

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<window>
+    <depth>0.52</depth>
+    <defaultcontrol>30400</defaultcontrol>
+    <coordinates><left>0</left><top>0</top></coordinates>
+    <controls>
+        <control type="group">
+            <left>0</left><top>0</top>
+            <animation type="WindowOpen" reversible="false">
+                <effect type="fade" delay="0" end="100" time="150" />
+            </animation>
+            <!-- A non-modal overlay over the playing video (shown with show(), never doModal()): no dimmed backdrop, just
+                 the pill in the bottom-right corner clear of the OSD's seek bar. Same pill as the dark dialogs' buttons
+                 (pill_fill.png, 9-slice border 28), over a plate so it reads on a bright frame. No WindowClose animation
+                 on purpose (test_skin_xml.py rule 9). The label is written from Python ("Skip intro", "Skip credits"...);
+                 a fixed 420px fits the longest realistic label with room to spare. -->
+            <control type="image"><left>1380</left><top>804</top><width>420</width><height>72</height><texture border="32" colordiffuse="F207090B">dlg_panel.png</texture></control>
+            <control type="image"><left>1380</left><top>804</top><width>420</width><height>72</height><texture border="32" colordiffuse="24EDEDED">dlg_stroke.png</texture></control>
+            <control type="button" id="30400">
+                <left>1388</left><top>812</top><width>404</width><height>56</height>
+                <align>center</align><aligny>center</aligny>
+                <font>font13</font>
+                <texturefocus border="28" colordiffuse="FFFFFFFF">pill_fill.png</texturefocus>
+                <texturenofocus border="28" colordiffuse="24FFFFFF">pill_fill.png</texturenofocus>
+                <textcolor>FFEDEDED</textcolor>
+                <focusedcolor>FF07090B</focusedcolor>
+                <label></label>
+            </control>
+        </control>
+    </controls>
+</window>

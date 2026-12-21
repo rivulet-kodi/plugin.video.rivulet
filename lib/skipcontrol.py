@@ -1,0 +1,272 @@
+# SPDX-FileCopyrightText: 2026 M0Rf30
+# SPDX-License-Identifier: MIT
+
+"""What the service does with a playback's skip segments: the state machine
+behind the "Skip intro" button and the auto-skip (pure Python, no
+``xbmc*`` imports; the overlay, the seek and the notification are injected).
+
+One `SkipController` serves the service's single player. `begin()` is
+called when a Rivulet playback starts: it looks the episode up on a
+background thread (`lib.stremio.skipproviders`), so playback never waits
+for it. `tick()` is called with the playback position from the service's
+sampling loop and decides, from the segments that arrived, whether the
+button is up, whether to skip on its own, and whether it was pressed.
+`end()` closes everything on stop/end/error, on a new playback and at
+shutdown; the overlay never outlives its playback.
+
+Rules the tests pin:
+
+* A segment is acted on at most once per playback (`done`): after the
+  button was pressed or dismissed, or after an auto-skip, seeking back
+  into it neither re-skips nor re-shows the button.
+* Auto-skip is for intros and recaps only. Credits are never skipped on
+  their own, and a known post-credits scene is never skipped at all: the
+  credits button then lands on its start.
+* The credits button is for a playback with no next episode to move on to
+  (a movie, a series' last episode, or binge-watching/outro-driven
+  countdowns switched off); otherwise the next-episode countdown owns the
+  credits (`lib.ui.streamswindow`).
+* Everything is best effort: a failing overlay, seek or notification is
+  logged and swallowed, never raised into the playback loop.
+"""
+import threading
+
+from lib import skipsegments as seg
+from lib.stremio import skipproviders
+
+SETTING_ENABLE = 'skip_segments_enable'
+SETTING_AUTO = 'skip_segments_auto'
+SETTING_OUTRO = 'skip_segments_outro'
+#: Owned by the binge-watching settings (`streamswindow`); read here only to
+#: know whether a countdown will take care of the credits.
+SETTING_BINGE = 'binge_enable'
+
+#: strings.po ids of the button label per kind, and the "Skipped ..." toast.
+BUTTON_STRINGS = {
+    seg.INTRO: 30681,
+    seg.RECAP: 30682,
+    seg.OUTRO: 30683,
+}
+POST_CREDITS_BUTTON_STRING = 30684
+SKIPPED_STRINGS = {
+    seg.INTRO: 30685,
+    seg.RECAP: 30686,
+}
+
+#: Polling faster than the supervision's usual 2 s only starts this close
+#: before a segment, so the button is up within a moment of its start.
+APPROACH_MS = 4000
+
+#: The kinds that get a button, in the order they are looked up.
+_BUTTON_KINDS = (seg.INTRO, seg.RECAP, seg.OUTRO)
+_AUTO_KINDS = (seg.INTRO, seg.RECAP)
+
+
+def _spawn_thread(target):
+    thread = threading.Thread(target=target, name='rivulet-skip-segments', daemon=True)
+    thread.start()
+
+
+class _Playback:
+    """The skip state of one playback."""
+
+    def __init__(self, has_next):
+        self.has_next = has_next
+        #: None until the lookup answered, then `{kind: Segment}` (maybe empty).
+        self.segments = None
+        #: Kinds already acted on (skipped, dismissed or auto-skipped).
+        self.done = set()
+        #: The segment the overlay is currently up for.
+        self.shown = None
+        self.last_ms = 0
+
+
+class SkipController:
+    def __init__(self, setting_bool, overlay, notify, log, lookup=skipproviders.lookup, spawn=_spawn_thread):
+        """`setting_bool(key, default)`, `notify(string_id)`, `log(message)`
+        and `spawn(target)` are plain callables; `overlay` has the
+        `SkipOverlay` surface (`show(string_id)`, `hide()`, `take_press()`,
+        `take_dismiss()`)."""
+        self._setting_bool = setting_bool
+        self._overlay = overlay
+        self._notify = notify
+        self._log = log
+        self._lookup = lookup
+        self._spawn = spawn
+        self._playback = None
+
+    # -- lifecycle ----------------------------------------------------------
+
+    def begin(self, context, duration_s):
+        """A Rivulet playback started: look its segments up in the
+        background. `duration_s` is what Kodi reports (0 when unknown)."""
+        self.end()
+        try:
+            if not self._setting_bool(SETTING_ENABLE, True):
+                return
+            identity = seg.identity_from_context(context)
+            if identity is None:
+                return
+            playback = _Playback(has_next=bool(context.get('next_video_id')))
+            self._playback = playback
+
+            def work():
+                try:
+                    playback.segments = self._lookup(*identity, duration_s)
+                except Exception as exc:  # noqa: BLE001 - a lookup must never raise out of its thread
+                    self._log('skip segments lookup failed: %r' % (exc,))
+                    playback.segments = {}
+
+            self._spawn(work)
+        except Exception as exc:  # noqa: BLE001 - never disturb a starting playback
+            self._playback = None
+            self._log('skip segments not started: %r' % (exc,))
+
+    def end(self):
+        """Playback is over (or replaced, or Kodi is quitting): drop the
+        state and close the overlay."""
+        self._playback = None
+        self._hide()
+
+    def hide_overlay(self):
+        """Close the button but keep the playback's segments: Kodi no
+        longer plays the video, yet the terminal callback (whose final push
+        reads `outro_start_ms`) has not arrived."""
+        playback = self._playback
+        if playback is not None:
+            self._hide(playback)
+
+    def active(self):
+        """Whether a playback is being watched for segments."""
+        return self._playback is not None
+
+    # -- queries ------------------------------------------------------------
+
+    def segments(self):
+        """The current playback's segments (empty until the lookup is done)."""
+        playback = self._playback
+        return playback.segments or {} if playback is not None else {}
+
+    def outro_start_ms(self):
+        """Start of this playback's credits when known and the user lets it
+        count (`SETTING_OUTRO`), else None."""
+        start = seg.outro_start_ms(self.segments())
+        if start is None or not self._setting_bool(SETTING_OUTRO, True):
+            return None
+        return start
+
+    def wants_fast_poll(self):
+        """True while the position is inside or about to enter a segment
+        (or the button is up), so the service samples faster than usual."""
+        playback = self._playback
+        if playback is None or not playback.segments:
+            return False
+        if playback.shown is not None:
+            return True
+        ms = playback.last_ms
+        for kind in _BUTTON_KINDS:
+            segment = playback.segments.get(kind)
+            if segment is not None and kind not in playback.done \
+                    and segment.start_ms - APPROACH_MS <= ms < segment.end_ms:
+                return True
+        return False
+
+    # -- the playback tick ---------------------------------------------------
+
+    def tick(self, position_s, seek):
+        """Act on one position sample. `seek(seconds)` moves the player."""
+        playback = self._playback
+        if playback is None or not playback.segments:
+            return
+        try:
+            position_ms = int(position_s * 1000)
+        except (TypeError, ValueError, OverflowError):
+            return
+        playback.last_ms = position_ms
+        try:
+            self._step(playback, position_ms, seek)
+        except Exception as exc:  # noqa: BLE001 - the overlay/seek must never disturb playback
+            self._log('skip segments tick failed: %r' % (exc,))
+            self._hide()
+
+    def _step(self, playback, position_ms, seek):
+        shown = playback.shown
+        if shown is not None:
+            if self._overlay.take_press():
+                self._skip(playback, shown, seek)
+                return
+            if self._overlay.take_dismiss():
+                playback.done.add(shown.kind)
+                self._hide(playback)
+                return
+        segment = self._current(playback, position_ms)
+        if segment is None:
+            if shown is not None:
+                self._hide(playback)
+            return
+        if segment.kind in _AUTO_KINDS and self._setting_bool(SETTING_AUTO, False):
+            self._hide(playback)
+            self._skip(playback, segment, seek, automatic=True)
+            return
+        if shown is not segment:
+            try:
+                self._overlay.show(self._button_string(playback, segment))
+            except Exception as exc:  # noqa: BLE001 - a button that cannot be drawn is given up on, not retried every tick
+                self._log('skip overlay failed: %r' % (exc,))
+                playback.done.add(segment.kind)
+                self._hide(playback)
+                return
+            playback.shown = segment
+
+    def _current(self, playback, position_ms):
+        """The segment to act on at `position_ms`: one that is not done yet,
+        and (for credits) one the countdown does not own."""
+        for kind in _BUTTON_KINDS:
+            segment = playback.segments.get(kind)
+            if segment is None or kind in playback.done:
+                continue
+            if not segment.start_ms <= position_ms < segment.end_ms:
+                continue
+            if kind == seg.OUTRO and self._credits_owned_by_countdown(playback):
+                continue
+            return segment
+        return None
+
+    def _credits_owned_by_countdown(self, playback):
+        return bool(playback.has_next and self._setting_bool(SETTING_OUTRO, True)
+                    and self._setting_bool(SETTING_BINGE, True))
+
+    @staticmethod
+    def _target(playback, segment):
+        """Where skipping `segment` lands: its end, except that credits
+        before a known post-credits scene stop at the scene's start."""
+        if segment.kind == seg.OUTRO:
+            post = playback.segments.get(seg.POST_CREDITS)
+            if post is not None:
+                return post.start_ms
+        return segment.end_ms
+
+    @staticmethod
+    def _button_string(playback, segment):
+        if segment.kind == seg.OUTRO and seg.POST_CREDITS in playback.segments:
+            return POST_CREDITS_BUTTON_STRING
+        return BUTTON_STRINGS[segment.kind]
+
+    def _skip(self, playback, segment, seek, automatic=False):
+        playback.done.add(segment.kind)
+        self._hide(playback)
+        try:
+            seek(self._target(playback, segment) / 1000.0)
+        except Exception as exc:  # noqa: BLE001 - a failed seek only costs the skip
+            self._log('skip segments seek failed: %r' % (exc,))
+            return
+        if automatic:
+            self._notify(SKIPPED_STRINGS[segment.kind])
+
+    def _hide(self, playback=None):
+        if playback is not None:
+            playback.shown = None
+        try:
+            self._overlay.hide()
+        except Exception as exc:  # noqa: BLE001 - closing is best effort
+            self._log('skip overlay close failed: %r' % (exc,))

@@ -1643,3 +1643,71 @@ msgstr "Показывает только источники, в названи�
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "Источников Dolby Vision FEL/P7 скрыто ограничением размера: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "Пропустить заставку"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "Пропустить краткий пересказ"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "Пропустить титры"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "К сцене после титров"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "Заставка пропущена"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "Пересказ пропущен"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "Заставки, пересказы и титры"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "Показывать кнопки пропуска"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "Автоматически пропускать заставки и пересказы"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "Использовать титры для следующей серии и отметки «просмотрено»"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB; only the title's IMDb id and the video's duration are sent to them."
+msgstr "Показывает кнопку «Пропустить заставку», «Пропустить краткий пересказ» или «Пропустить титры» во время соответствующего фрагмента. Время берётся из общественных баз SkipDB и IntroDB; им отправляются только IMDb-идентификатор названия и длительность видео."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "Сам пропускает заставки и пересказы при первом их начале, показывая короткое уведомление. Титры автоматически не пропускаются никогда."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "Запускает обратный отсчёт до следующей серии с началом титров, а не с концом файла, и с этого момента считает серию просмотренной. Если титры неизвестны, ничего не меняется."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "Содержит данные SkipDB (skipdb.tv) и IntroDB (introdb.app), доступные по лицензии ODbL."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "О данных для пропуска"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "Откуда берётся время заставок, пересказов и титров."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet только читает эти базы. Он ничего не отправляет и не хранит их копий."
