@@ -1271,3 +1271,29 @@ def test_ipv4_mapped_public_address_is_not_local():
     with pytest.raises(AddonError):
         validate_transport_url("http://[::ffff:8.8.8.8]/manifest.json")
     validate_transport_url("http://[::ffff:192.168.1.5]/manifest.json")
+
+
+@pytest.mark.parametrize("host", [
+    "127.1", "2130706433", "0x7f.1", "0177.0.0.1", "localhost.", "foo.localhost", "10.1", "0xa.1.1.1",
+    "1.2.3.4.5",
+])
+def test_legacy_and_numeric_looking_hosts_are_local_or_refused(host):
+    from lib.stremio.addons import _is_local_host
+
+    assert _is_local_host(host) is True
+
+
+@pytest.mark.parametrize("host", ["8.8.8.8", "134744072", "0x8.8.8.8", "example.com", "localhost.example.com"])
+def test_public_spellings_are_not_local(host):
+    from lib.stremio.addons import _is_local_host
+
+    assert _is_local_host(host) is False
+
+
+@pytest.mark.parametrize("target", ["http://2130706433:11470/x", "http://127.1:11470/x", "http://localhost.:1/x"])
+def test_redirect_from_public_host_to_legacy_loopback_spelling_is_refused(target):
+    client = AddonClient()
+    client.session = FakeSession(responses=[FakeResponse(status_code=302, headers={"Location": target})])
+    with pytest.raises(AddonError):
+        client.manifest(MANIFEST_URL)
+    assert len(client.session.calls) == 1

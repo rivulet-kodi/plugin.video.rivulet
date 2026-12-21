@@ -227,13 +227,27 @@ def _is_local_host(hostname):
     for its pure helpers (`addon_supports`, `iter_catalogs`), while this
     function is only reached when validating a plaintext-`http` URL."""
     import ipaddress
+    import socket
 
-    if hostname == 'localhost':
+    hostname = hostname[:-1] if hostname.endswith('.') else hostname
+    if hostname == 'localhost' or hostname.endswith('.localhost'):
         return True
     try:
         addr = ipaddress.ip_address(hostname)
     except ValueError:
-        return False
+        # Legacy IPv4 spellings the resolver accepts (`127.1`, `2130706433`,
+        # `0x7f.1`, `0177.0.0.1`) are not canonical literals; judge the
+        # address they resolve to. A numeric-looking host the resolver
+        # rejects is refused as "local" rather than treated as public.
+        if hostname and all(c in '0123456789abcdefx.' for c in hostname) and (
+            hostname[0].isdigit()
+        ):
+            try:
+                addr = ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(hostname)))
+            except (OSError, ValueError):
+                return True
+        else:
+            return False
     # Python < 3.13 lists ::ffff:0:0/96 as private wholesale, which would
     # let a public IPv4 through; judge the embedded IPv4 address instead.
     if addr.version == 6 and addr.ipv4_mapped is not None:
