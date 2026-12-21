@@ -36,7 +36,9 @@ jobs:
       - name: Run tests with coverage
         # Threshold is explicit here (not only [tool.coverage.report] fail_under)
         # so lowering it is a visible workflow change.
-        run: pytest tests/ --cov --cov-report=term-missing --cov-report=xml --cov-fail-under=90
+        # --capture=sys: with the default fd capture an interpreter abort
+        # (SIGABRT) loses its "Fatal Python error" line and traceback.
+        run: pytest tests/ --capture=sys --cov --cov-report=term-missing --cov-report=xml --cov-fail-under=90
 
       - name: S4Me bridge tests
         run: pytest tests/test_s4me.py tests/test_s4me_bridge_helpers.py -q
@@ -72,7 +74,7 @@ jobs:
         run: python -c "import requests; print('requests', requests.__version__)"
 
       - name: Run full test suite
-        run: pytest tests/
+        run: pytest tests/ --capture=sys
 
   lint-type:
     runs-on: ubuntu-latest

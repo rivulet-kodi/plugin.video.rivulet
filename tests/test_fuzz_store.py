@@ -60,8 +60,8 @@ file_contents = st.one_of(
 
 def _valid(content, expected_type):
     try:
-        return isinstance(json.loads(content.decode('utf-8')), expected_type)
-    except (ValueError, RecursionError):
+        return isinstance(jsonfile.loads(content.decode('utf-8')), expected_type)
+    except ValueError:
         return False
 
 
