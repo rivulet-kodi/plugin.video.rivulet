@@ -99,6 +99,7 @@ import time
 import zlib
 
 from lib.livetv import RECENT_LIMIT
+from lib.stremio.jsonfile import loads as _loads_bounded
 
 ADDONS_FILENAME = "addons.json"
 AUTH_FILENAME = "auth.json"
@@ -923,11 +924,8 @@ def _parse_json(raw, default):
     if raw is None:
         return default
     try:
-        return json.loads(raw)
-    except (ValueError, RecursionError):
-        # RecursionError: a document nested past the interpreter's limit
-        # (a few thousand `[`) is not a ValueError to `json`, but it is
-        # exactly as corrupt as a truncated one.
+        return _loads_bounded(raw)
+    except ValueError:  # includes a document nested too deeply to parse
         return default
 
 
@@ -951,8 +949,8 @@ def _classify_json(text_result, expected_type):
     if status != _OK:
         return status, None
     try:
-        value = json.loads(raw)
-    except (ValueError, RecursionError):  # see `_parse_json` for RecursionError
+        value = _loads_bounded(raw)
+    except ValueError:  # includes a document nested too deeply to parse
         return _CORRUPT, None
     if not isinstance(value, expected_type):
         return _CORRUPT, None

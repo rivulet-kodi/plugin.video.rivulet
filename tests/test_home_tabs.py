@@ -265,6 +265,11 @@ def test_library_split_keeps_newest_first_and_lazily_extends(load_homewindow, mo
 
 def test_prefetch_threshold_is_exactly_five_and_append_keeps_the_selected_poster(load_homewindow, monkeypatch):
     ctx = load_homewindow()
+    from lib.ui import catalogpages, views
+    catalogpages.clear_later_pages()
+    # The six leftover posters are served first; the pull then asks for page
+    # two, which must not reach the network from the worker thread.
+    monkeypatch.setattr(views, '_fetch_catalog', lambda *_a, **_k: [])
     win, _, _ = build(ctx, monkeypatch)
     hw = ctx.home
     win.setFocusId(30041)

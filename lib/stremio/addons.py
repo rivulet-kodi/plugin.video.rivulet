@@ -18,12 +18,12 @@ validate_transport_url, safe_url_for_log) - stay importable, and cheap to
 import, even where `requests` is missing; only constructing/using an
 AddonClient actually needs it.
 """
-import json
 import threading
 import weakref
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from lib import livetv
+from lib.stremio import jsonfile
 
 #: `requests` costs ~35ms and ~200 transitive modules to import - resolved
 #: lazily on first `AddonClient.__init__()` call via `_ensure_requests()`
@@ -433,10 +433,10 @@ def fetch_json(session, timeout, url):
                     category='response too large',
                 )
         try:
-            return json.loads(bytes(body))
-        except (ValueError, RecursionError):
-            # RecursionError: a few MiB of '[' stays under the size cap
-            # yet overflows the JSON parser's stack.
+            # A few MiB of '[' stays under the size cap yet would overflow
+            # the JSON parser's stack; `loads` rejects that as ValueError.
+            return jsonfile.loads(bytes(body))
+        except ValueError:
             raise AddonError('GET %s returned invalid JSON' % safe, category='invalid JSON')
     except requests.RequestException as exc:
         # Raised by `iter_content()` while the body is still arriving

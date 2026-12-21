@@ -43,7 +43,6 @@ most long-tail results are simply absent from it. Those score a neutral
 never pushed below titles that ARE in the feed but match the query
 worse, because the match tier always outranks the boost.
 """
-import json
 import math
 import os
 import time
@@ -135,7 +134,7 @@ def _fetch(session, timeout):
             except Exception:  # noqa: BLE001 - closing a failed response must not mask the failure
                 pass
     try:
-        records = json.loads(body)
+        records = jsonfile.loads(body)
     except ValueError:
         log('searchfeed: feed returned invalid JSON', xbmc.LOGWARNING)
         return None

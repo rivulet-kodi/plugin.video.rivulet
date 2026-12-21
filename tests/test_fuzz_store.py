@@ -24,12 +24,13 @@ from tests.fuzz_strategies import (
 
 _RECOVERY_SUFFIXES = {store.HOME_LAYOUT_FILENAME: '.bak'}
 
-#: Nesting deep enough to exhaust the interpreter's recursion limit inside
-#: `json.loads`, which raises `RecursionError`, not `ValueError`. Never fed
-#: through Hypothesis, which raises the recursion limit around each example:
-#: on CPython 3.8 a `RecursionError` there could abort the interpreter
-#: (`test (3.8)` core-dumped in CI). `test_deep_nesting_is_corrupt` runs
-#: the properties on it directly.
+#: Nesting far past the interpreter's recursion limit. `jsonfile.loads` must
+#: reject it before `json.loads` recurses: on CPython 3.8 a garbage collection
+#: that finalizes a generator at the limit leaves the overflow flag set and
+#: the parser's next levels abort the process instead of raising
+#: `RecursionError` (the nightly order sweep core-dumped on seed 12345).
+#: Never fed through Hypothesis, which raises the recursion limit around each
+#: example; `test_deep_nesting_is_corrupt` runs the properties on it directly.
 _DEEP = b'[' * 200_000 + b']' * 200_000
 
 
