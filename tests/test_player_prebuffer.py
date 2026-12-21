@@ -1843,3 +1843,75 @@ def test_resume_prebuffer_cancelled_in_the_window_resolves_false_without_a_pin(k
 
     assert proceed is False
     assert pins == []
+
+
+def test_metadata_poll_blocked_on_a_slow_server_is_cancelled_by_back_within_a_slice(kodi_stubs, monkeypatch):
+    """`_await_file_idx()`'s /create poll used to be a plain call that parked
+    the thread (up to ~8 s) where Kodi cannot deliver the queued Back."""
+    import threading
+    import time
+
+    env = kodi_stubs.env
+    player = kodi_stubs.player
+    release = threading.Event()
+    started = threading.Event()
+
+    class _Server:
+        def create_engine(self, info_hash, timeout=None, trackers=None):
+            started.set()
+            release.wait(10)
+            return {}
+
+    class _PumpMonitor:
+        def waitForAbort(self, timeout=None):
+            env.cancel = True  # Kodi delivered the queued Back press
+            return False
+
+    begun = time.monotonic()
+    try:
+        _idx, _url, proceed, _stats = player._await_file_idx(
+            _Server(), _torrent_stream(), INFO_HASH, 'http://server/x/-1', player.RivuletProgress(), _PumpMonitor(),
+        )
+        elapsed = time.monotonic() - begun
+        assert started.is_set() and not release.is_set()
+    finally:
+        release.set()
+
+    assert proceed is False
+    assert elapsed < 1.0
+
+
+def test_a_cancelled_prebuffer_removes_its_torrent_from_the_engine(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    kodi_stubs.env.cancel = lambda: len(script.iter_front_calls) >= 1
+    script = _ServerScript(iter_front_attempts=[[100]], create_engine_result={}).install(monkeypatch, player)
+    removed = []
+    server = script.build_class()('http://server')
+    server.remove_engine = lambda info_hash, timeout=None: removed.append(info_hash)
+
+    proceed, _url, _name = player._prebuffer_torrent(
+        server, _torrent_stream(fileIdx=0), 'http://server/x/0', player.RivuletProgress(), _NullMonitor(),
+    )
+
+    assert proceed is False
+    assert removed == [INFO_HASH]
+
+
+def test_a_cancelled_prebuffer_keeps_the_torrent_that_is_still_playing(kodi_stubs, monkeypatch):
+    player = kodi_stubs.player
+    kodi_stubs.env.cancel = lambda: len(script.iter_front_calls) >= 1
+    script = _ServerScript(iter_front_attempts=[[100]], create_engine_result={}).install(monkeypatch, player)
+    removed = []
+    server = script.build_class()('http://server')
+    server.remove_engine = lambda info_hash, timeout=None: removed.append(info_hash)
+
+    class _Pin:
+        def stop(self):
+            pass
+
+    player._register_session(server, INFO_HASH, _Pin())  # the same torrent is playing
+    player._prebuffer_torrent(
+        server, _torrent_stream(fileIdx=0), 'http://server/x/0', player.RivuletProgress(), _NullMonitor(),
+    )
+    assert removed == []
+

@@ -247,3 +247,14 @@ def test_next_video_sorts_entries_tied_on_episode_with_a_non_string_release_date
         _video('c', 1, 2),
     ]}
     assert next_video(meta, 'a') is not None
+
+
+def test_next_video_treats_a_date_only_release_as_midnight_utc():
+    import datetime
+    now = datetime.datetime(2026, 5, 1, 12, tzinfo=datetime.timezone.utc)
+
+    def following(released):
+        return next_video({'videos': [_video('a', 1, 1), _video('b', 1, 2, released=released)]}, 'a', now=now)
+
+    assert following('2026-05-02') is None
+    assert following('2026-05-01')['id'] == 'b'

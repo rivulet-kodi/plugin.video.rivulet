@@ -24,6 +24,7 @@ from lib.stremio.server import (
     ServerClient,
     ServerError,
     UnsupportedStreamError,
+    _clean_file_idx,
     _is_ftp_url,
     guess_file_idx,
     is_magnet_url,
@@ -271,6 +272,11 @@ def _server_client():
 RESUME_MIN_PERCENT = 1.0
 RESUME_MAX_PERCENT = 95.0
 
+#: What `_maybe_resume_point` returns when the viewer dismissed the resume
+#: prompt (Back) rather than answering it: playback must not start at all,
+#: unlike "Start from beginning", which plays from 0.
+_RESUME_CANCELLED = object()
+
 
 def _maybe_resume_point(store, stype, sid, video_id):
     """Return the cached `(position_ms, duration_ms)` to resume from if the
@@ -278,7 +284,8 @@ def _maybe_resume_point(store, stype, sid, video_id):
     `RESUME_MIN_PERCENT` and `RESUME_MAX_PERCENT` of duration, the
     'resume_ask' setting is on, and they answer yes to the
     `dialogs.confirm()` prompt below - else `None` (nothing
-    cached, out of band, declined, or the setting is off). The duration
+    cached, out of band, declined, or the setting is off), or
+    `_RESUME_CANCELLED` when the prompt was dismissed with Back. The duration
     travels along because the torrent pre-buffer needs the pair to estimate
     where in the file the resume point is. Never raises: a broken local
     progress cache must never block playback.
@@ -299,7 +306,10 @@ def _maybe_resume_point(store, stype, sid, video_id):
     percent = (position_ms / duration_ms) * 100.0
     if percent < RESUME_MIN_PERCENT or percent > RESUME_MAX_PERCENT:
         return None
-    if not confirm(L(30172), _lfmt(30173, format_hms(position_ms / 1000.0)), L(30174), L(30175)):
+    answer = confirm(L(30172), _lfmt(30173, format_hms(position_ms / 1000.0)), L(30174), L(30175))
+    if answer is None:
+        return _RESUME_CANCELLED
+    if not answer:
         return None
     return position_ms, duration_ms
 
@@ -340,7 +350,8 @@ def _live_plot_lines(meta):
 def _ask_resume_point(stype, sid, video_id, item_meta):
     """Prompt to resume from local progress and return the chosen
     `(position_ms, duration_ms)`, or `None` (nothing cached, out of band,
-    declined, setting off, or a live channel, which has nothing to resume).
+    declined, setting off, or a live channel, which has nothing to resume),
+    or `_RESUME_CANCELLED` (the prompt was dismissed with Back).
 
     Asked BEFORE the "Preparing stream" dialog and the torrent pre-buffer
     start: the keep-alive pin's 60 s clock begins when pre-buffer ends, so
@@ -856,6 +867,16 @@ def _register_session(server, info_hash, pin):
         _release_session(previous, remove=previous[1] != info_hash)
 
 
+def _remove_abandoned_torrent(server, info_hash):
+    """End a torrent a cancelled or empty pre-buffer left on the engine,
+    which no registered session will ever release. Kept when it is the
+    torrent of the video still playing (a re-pick that was backed out of)."""
+    with _session_lock:
+        playing = _session is not None and _session[1] == info_hash
+    if not playing:
+        _remove_torrent(server, info_hash)
+
+
 def _release_session(session, remove=True):
     """Stop `session`'s pin and, unless `remove` is False or
     `bt_keep_torrents` is on, best-effort `/{ih}/remove` the engine (short
@@ -881,6 +902,12 @@ def _release_session(session, remove=True):
         pin.stop()
     if not remove:
         return
+    _remove_torrent(server, info_hash)
+
+
+def _remove_torrent(server, info_hash):
+    """Best-effort `/{ih}/remove` of `info_hash`, unless `bt_keep_torrents`
+    is on or a pre-buffer of it is running - see `_release_session()`."""
     if setting_bool('bt_keep_torrents', False):
         log('player: keeping torrent %s on the server (bt_keep_torrents)' % info_hash, xbmc.LOGINFO)
         return
@@ -1073,7 +1100,15 @@ def _await_file_idx(server, stream, info_hash, url, dialog, monitor):
             return UNKNOWN_FILE_IDX, url, False, None
 
         try:
-            stats = server.create_engine(info_hash, timeout=_METADATA_TIMEOUT, trackers=trackers)
+            # Cancellable: a plain call parks this thread for up to the poll's
+            # timeout where Kodi cannot deliver the queued Back.
+            stats = wait_cancellable(
+                lambda: server.create_engine(info_hash, timeout=_METADATA_TIMEOUT, trackers=trackers),
+                dialog,
+                monitor,
+            )
+            if stats is CANCELLED:
+                return UNKNOWN_FILE_IDX, url, False, None
             failures = 0
             last_progress = time.monotonic()
         except Exception as exc:  # noqa: BLE001 - a slow/failed poll just means "try again"
@@ -1433,18 +1468,22 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None, res
     # torrent spends nearly all of its start-up time).
     trackers = stream_trackers(stream)
     _claim_prebuffer(info_hash)
+    # Set when the pre-buffer ends without handing a session off (cancelled,
+    # or no usable data): nothing registered will ever release the torrent.
+    abandoned = False
     try:
         if dialog.iscanceled():
             return False, url, None
 
-        file_idx = stream.get('fileIdx')
-        if file_idx is None:
-            file_idx = UNKNOWN_FILE_IDX
+        # The same cleaning `resolve_stream()` applied to the play URL: a
+        # string or float index is "unknown" there, so it must be here too.
+        file_idx = _clean_file_idx(stream.get('fileIdx'))
         filename = None
         file_length_bytes = None
         if file_idx == UNKNOWN_FILE_IDX:
             file_idx, url, proceed, stats = _await_file_idx(server, stream, info_hash, url, dialog, monitor)
             if not proceed:
+                abandoned = True
                 return False, url, None
             if file_idx == UNKNOWN_FILE_IDX:
                 # Metadata never arrived within budget; nothing to stream
@@ -1461,7 +1500,14 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None, res
             # filename (see `extract_file_name`) - no extra request needed.
             dialog.update(_ENGINE_WARM_PERCENT, L(30089))
             try:
-                warm_stats = server.create_engine(info_hash, timeout=_METADATA_TIMEOUT, trackers=trackers)
+                warm_stats = wait_cancellable(
+                    lambda: server.create_engine(info_hash, timeout=_METADATA_TIMEOUT, trackers=trackers),
+                    dialog,
+                    monitor,
+                )
+                if warm_stats is CANCELLED:
+                    abandoned = True
+                    return False, url, None
                 filename = extract_file_name(warm_stats, file_idx)
                 file_length_bytes = _stats_file_length(warm_stats, file_idx)
             except Exception as exc:  # noqa: BLE001 - front reads drive the engine regardless
@@ -1546,8 +1592,10 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None, res
                     status = _FILL_READY
                 pin_at = window_start + got
         if status == _FILL_STOPPED:
+            abandoned = True
             return False, url, None
         if status == _FILL_EMPTY:
+            abandoned = True
             log(
                 'player: pre-buffer timed out for %s after %d attempts with no usable front data'
                 % (info_hash, _MAX_FRONT_ATTEMPTS),
@@ -1562,6 +1610,8 @@ def _prebuffer_torrent(server, stream, url, dialog, monitor, item_meta=None, res
         return True, url, None
     finally:
         _unclaim_prebuffer(info_hash)
+        if abandoned:
+            _remove_abandoned_torrent(server, info_hash)
 
 
 def _wait_for_server(server, dialog, monitor):
@@ -1848,6 +1898,10 @@ def _resolve_playable_item(stream, stype, sid, item_meta=None, video_id=None, re
     """
     if resume is None:
         resume = _ask_resume_point(stype, sid, video_id, item_meta)
+        if resume is _RESUME_CANCELLED:
+            # Back on the prompt abandons the pick: nothing is resolved or
+            # recorded, so the saved position is not overwritten from 0.
+            return None, None
     if on_resume is not None:
         on_resume(resume)
     session_before = _current_pin()
@@ -1872,12 +1926,41 @@ def _abandon_session(session_before):
         _end_session_if(pin)
 
 
+def _clean_stream_fields(stream):
+    """A copy of addon-controlled `stream` whose player-read fields have
+    the types the code below relies on: `behaviorHints` a dict (always
+    present on the result), `filename`/`title`/`name` strings,
+    `proxyHeaders` a `{'request': dict}` and `rivuletDrm` a dict of
+    strings. A wrongly typed value is dropped as absent: raising from here
+    would escape the picker's click handler with no notification, over
+    metadata that only decorates the stream."""
+    stream = dict(stream or {})
+    hints = stream.get('behaviorHints')
+    hints = dict(hints) if isinstance(hints, dict) else {}
+    if not isinstance(hints.get('filename'), str):
+        hints.pop('filename', None)
+    proxy = hints.get('proxyHeaders')
+    request = proxy.get('request') if isinstance(proxy, dict) else None
+    if isinstance(request, dict):
+        hints['proxyHeaders'] = {'request': request}
+    else:
+        hints.pop('proxyHeaders', None)
+    drm = hints.get('rivuletDrm')
+    if not (isinstance(drm, dict) and isinstance(drm.get('type'), str) and isinstance(drm.get('license'), str)):
+        hints.pop('rivuletDrm', None)
+    stream['behaviorHints'] = hints
+    for key in ('title', 'name'):
+        if not isinstance(stream.get(key), str):
+            stream.pop(key, None)
+    return stream
+
+
 def _build_playable_item(stream, stype, sid, item_meta, video_id, resume=None):
     """Body of `_resolve_playable_item`: `(url, list_item)` or
     `(None, None)`, owning the "Preparing stream" dialog. `resume` is
     forwarded to the torrent pre-buffer."""
-    stream = stream or {}
-    behavior_hints = stream.get('behaviorHints') or {}
+    stream = _clean_stream_fields(stream)
+    behavior_hints = stream['behaviorHints']
     title = behavior_hints.get('filename') or stream.get('title') or stream.get('name') or ''
 
     server = _server_client()
@@ -1896,8 +1979,14 @@ def _build_playable_item(stream, stype, sid, item_meta, video_id, resume=None):
 
         raw_url = stream.get('url')
         server_url_stream = is_magnet_url(raw_url) or _is_ftp_url(raw_url)
-        if (server_url_stream or any(key in stream for key in _SERVER_DEPENDENT_KEYS)) \
-                and not _wait_for_server(server, dialog, monitor):
+        # `resolve_stream()` prefers `url` over every other source, so a plain
+        # url (debrid links often carry their `infoHash` as metadata) is
+        # played as it is: no engine to wait for, no swarm to join.
+        plain_url = bool(raw_url) and not server_url_stream
+        server_dependent = server_url_stream or (
+            not plain_url and any(key in stream for key in _SERVER_DEPENDENT_KEYS)
+        )
+        if server_dependent and not _wait_for_server(server, dialog, monitor):
             notify(L(30031))
             return None, None
 
@@ -1927,7 +2016,7 @@ def _build_playable_item(stream, stype, sid, item_meta, video_id, resume=None):
         if dialog.iscanceled():
             return None, None
 
-        prebuffer_stream = stream if stream.get('infoHash') else (
+        prebuffer_stream = stream if stream.get('infoHash') and not plain_url else (
             magnet_stream(raw_url) if is_magnet_url(raw_url) else None
         )
         if prebuffer_stream:

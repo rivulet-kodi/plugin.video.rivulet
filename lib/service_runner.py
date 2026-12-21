@@ -730,8 +730,11 @@ def should_push_now(last_pushed_at, now, final, interval=LIBRARY_PUSH_INTERVAL_S
 #: before handing the resolved stream to Kodi -- see its own docstring)
 #: and this SAME player instance accepting it via `onAVStarted`, so a
 #: crashed previous session's leftover context can never steer an
-#: unrelated LATER video's resume seek or progress sample.
-MAX_STARTUP_AGE_SECONDS = 60
+#: unrelated LATER video's resume seek or progress sample. The context is
+#: already stamped after the resolve and pre-buffer, so the age is only what
+#: Kodi then takes to open the stream: a slow demuxer open (a 58 s AVI open
+#: was seen) must not drop the progress tracking and the resume seek.
+MAX_STARTUP_AGE_SECONDS = 180
 
 
 def is_context_stale(started_at, now, max_age_seconds=MAX_STARTUP_AGE_SECONDS):
