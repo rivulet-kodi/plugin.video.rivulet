@@ -20,6 +20,7 @@ import socket
 import sys
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -501,12 +502,14 @@ def test_collect_with_budget_returns_immediately_when_budget_already_expired():
 class _FakeCache:
     def __init__(self):
         self._store = {}
+        self.ttls = {}
 
     def get(self, key):
         return self._store.get(key)
 
-    def set(self, key, value):
+    def set(self, key, value, ttl_seconds=None):
         self._store[key] = value
+        self.ttls[key] = ttl_seconds
 
 
 def test_defines_search_matches_top_level_def_only():
@@ -622,7 +625,8 @@ def test_handle_stream_request_returns_partial_results_on_budget_timeout(monkeyp
 
     assert result["streams"] == [{"url": "fast-result"}]
     assert elapsed < 0.4
-    assert state.cache.get(("movie", "tt1234567", None, None, ("fast", "slow"))) is None
+    key = ("movie", "tt1234567", None, None, ("fast", "slow"))
+    assert state.cache.ttls[key] == bridge._PARTIAL_CACHE_TTL_SECONDS
 
 
 def test_handle_stream_request_caches_only_the_complete_late_result(monkeypatch):
@@ -648,14 +652,16 @@ def test_handle_stream_request_caches_only_the_complete_late_result(monkeypatch)
 
     first = bridge._handle_stream_request(state, "movie", "tt1234567")
     assert first["streams"] == [{"url": "fast-result"}]
-    assert state.cache.get(("movie", "tt1234567", None, None, ("fast", "slow"))) is None
+    key = ("movie", "tt1234567", None, None, ("fast", "slow"))
+    assert state.cache.ttls[key] == bridge._PARTIAL_CACHE_TTL_SECONDS
 
     assert finished.wait(3)
     for _ in range(50):  # the late callback runs just after the task returns
-        if state.cache.get(("movie", "tt1234567", None, None, ("fast", "slow"))):
+        if len(state.cache.get(("movie", "tt1234567", None, None, ("fast", "slow")))) == 2:
             break
         time.sleep(0.02)
 
+    assert state.cache.ttls[key] is None  # complete: the full TTL
     calls.clear()
     second = bridge._handle_stream_request(state, "movie", "tt1234567")
     assert calls == []  # served from cache, no new fan-out
@@ -892,7 +898,9 @@ def test_mega_play_registry_sized_to_outlive_the_response_cache():
     -- a real risk with stream prefetch from the detail window. Must be
     large enough that a realistic listing burst never starves it."""
     assert bridge._MEGA_PLAY_REGISTRY._max_size >= 4096
-    assert bridge._MEGA_PLAY_REGISTRY._ttl == bridge._CACHE_TTL_SECONDS
+    assert bridge._MEGA_PLAY_REGISTRY._ttl >= (
+        bridge._CACHE_TTL_SECONDS + bridge._REQUEST_BUDGET_SECONDS + bridge._LATE_COMPLETION_SECONDS
+    )
 
 
 def test_resolve_defers_mega_to_play_time(monkeypatch):
@@ -1357,7 +1365,20 @@ def test_resolve_mega_play_failed_resolve_returns_none(monkeypatch):
 # so no server thread is needed either.
 
 
-def _run_handler_request(handler_cls, request_bytes):
+_TEST_PORT = 11480
+
+
+@pytest.fixture(autouse=True)
+def _bridge_port(monkeypatch):
+    monkeypatch.setattr(bridge, "_BRIDGE_PORT", _TEST_PORT)
+
+
+def _run_handler_request(handler_cls, request_bytes, host="127.0.0.1:%d" % _TEST_PORT):
+    """`host=None` sends no Host header; by default requests carry the
+    bridge's own loopback Host, like any real client's."""
+    if host is not None:
+        line, _sep, rest = request_bytes.partition(b"\r\n")
+        request_bytes = line + b"\r\nHost: " + host.encode("ascii") + b"\r\n" + rest
     server_sock, client_sock = socket.socketpair()
     try:
         client_sock.sendall(request_bytes)
@@ -1842,3 +1863,231 @@ def test_streams_for_channel_no_match_returns_empty_without_raising(monkeypatch)
     assert bridge._streams_for_channel(
         "nomatchch", "tt1", "The Matrix", "1999", "603", None, None, "movie",
     ) == []
+
+
+# --- review fixes: Host/Origin guard ----------------------------------------
+
+
+@pytest.mark.parametrize("host", [
+    "evil.example:11480", "evil.example", "127.0.0.1", "127.0.0.1:1", "localhost.evil.example:11480", None,
+])
+def test_foreign_host_is_refused_on_every_route(monkeypatch, host):
+    event = threading.Event()
+    monkeypatch.setattr(bridge, "_SHUTDOWN_EVENT", event)
+    monkeypatch.setattr(bridge, "_handle_stream_request", lambda *a: pytest.fail("must not run"))
+    handler_cls = bridge._make_handler(object())
+
+    for request in (
+        b"GET /manifest.json HTTP/1.0\r\n\r\n",
+        b"GET /stream/movie/tt1234567.json HTTP/1.0\r\n\r\n",
+        ("POST /shutdown HTTP/1.0\r\n%s: 1\r\nContent-Length: 0\r\n\r\n" % bridge.SHUTDOWN_HEADER).encode(),
+    ):
+        status, _headers, body = _run_handler_request(handler_cls, request, host=host)
+        assert status == 403
+        assert json.loads(body) == {"error": "forbidden"}
+    assert not event.is_set()
+
+
+def test_loopback_hosts_are_served():
+    handler_cls = bridge._make_handler(object())
+    for host in ("127.0.0.1:%d" % _TEST_PORT, "localhost:%d" % _TEST_PORT, "LocalHost:%d" % _TEST_PORT):
+        status, _headers, _body = _run_handler_request(handler_cls, b"GET /manifest.json HTTP/1.0\r\n\r\n", host=host)
+        assert status == 200
+
+
+def test_foreign_origin_is_refused_but_stremio_web_and_no_origin_are_served():
+    handler_cls = bridge._make_handler(object())
+    status, _h, _b = _run_handler_request(
+        handler_cls, b"GET /manifest.json HTTP/1.0\r\nOrigin: https://evil.example\r\n\r\n",
+    )
+    assert status == 403
+    status, headers, _b = _run_handler_request(
+        handler_cls, b"GET /manifest.json HTTP/1.0\r\nOrigin: https://app.strem.io\r\n\r\n",
+    )
+    assert status == 200
+    assert headers["Access-Control-Allow-Origin"] == "https://app.strem.io"
+
+
+# --- review fixes: response caching ------------------------------------------
+
+
+def _stream_state_key(channels):
+    return ("movie", "tt1234567", None, None, channels)
+
+
+def _patch_fan_out(monkeypatch, fake):
+    monkeypatch.setattr(bridge, "_resolve_title", lambda imdb_id, search_type: ("Title", "1999", "603"))
+    monkeypatch.setattr(bridge, "_CHANNEL_BACKOFF", bh.ChannelBackoff())
+    monkeypatch.setattr(bridge, "_streams_for_channel", fake)
+
+
+def test_complete_result_is_cached_for_the_full_ttl(monkeypatch):
+    _patch_fan_out(monkeypatch, lambda channel_id, *a, **k: [{"url": channel_id}])
+    state = _FakeState(("a", "b"))
+    bridge._handle_stream_request(state, "movie", "tt1234567")
+    assert state.cache.ttls[_stream_state_key(("a", "b"))] is None
+
+
+def test_empty_result_is_not_cached(monkeypatch):
+    """"No streams" is also what a network blip produces; caching it hid
+    the title for 30 minutes."""
+    _patch_fan_out(monkeypatch, lambda channel_id, *a, **k: [])
+    state = _FakeState(("a", "b"))
+    assert bridge._handle_stream_request(state, "movie", "tt1234567") == {"streams": []}
+    assert state.cache.get(_stream_state_key(("a", "b"))) is None
+
+
+def test_result_with_a_failed_channel_is_cached_only_briefly(monkeypatch):
+    def _fake(channel_id, *a, **k):
+        if channel_id == "bad":
+            raise RuntimeError("blip")
+        return [{"url": channel_id}]
+
+    _patch_fan_out(monkeypatch, _fake)
+    monkeypatch.setattr(bridge, "_log", lambda *a, **k: None)
+    state = _FakeState(("good", "bad"))
+    bridge._handle_stream_request(state, "movie", "tt1234567")
+    assert state.cache.ttls[_stream_state_key(("good", "bad"))] == bridge._PARTIAL_CACHE_TTL_SECONDS
+
+
+def test_result_missing_a_channel_in_cooldown_is_cached_only_briefly(monkeypatch):
+    _patch_fan_out(monkeypatch, lambda channel_id, *a, **k: [{"url": channel_id}])
+    backoff = bh.ChannelBackoff(failure_threshold=1, cooldown_seconds=600)
+    monkeypatch.setattr(bridge, "_CHANNEL_BACKOFF", backoff)
+    backoff.record_failure("down")
+    state = _FakeState(("up", "down"))
+    bridge._handle_stream_request(state, "movie", "tt1234567")
+    assert state.cache.ttls[_stream_state_key(("up", "down"))] == bridge._PARTIAL_CACHE_TTL_SECONDS
+
+
+def test_late_completion_with_a_failed_channel_is_not_cached(monkeypatch):
+    monkeypatch.setattr(bridge, "_REQUEST_BUDGET_SECONDS", 0.1)
+    done = threading.Event()
+
+    def _fake(channel_id, *a, **k):
+        if channel_id == "slow":
+            time.sleep(0.3)
+            done.set()
+            raise RuntimeError("late failure")
+        return [{"url": channel_id}]
+
+    _patch_fan_out(monkeypatch, _fake)
+    monkeypatch.setattr(bridge, "_log", lambda *a, **k: None)
+    state = _FakeState(("fast", "slow"))
+    bridge._handle_stream_request(state, "movie", "tt1234567")
+    assert done.wait(3)
+    time.sleep(0.2)
+    key = _stream_state_key(("fast", "slow"))
+    assert state.cache.ttls[key] == bridge._PARTIAL_CACHE_TTL_SECONDS
+    assert len(state.cache.get(key)) == 1
+
+
+def test_late_complete_is_not_called_while_a_channel_is_still_pending():
+    release = threading.Event()
+    called = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bh.collect_with_budget(
+            pool, {"a": lambda: [1], "b": lambda: release.wait(5) and [2]}, bh.Budget(0.05),
+            on_late_complete=called.append, late_timeout=0.2,
+        )
+        time.sleep(0.5)
+        release.set()
+    assert called == []
+
+
+def test_concurrent_identical_requests_share_one_fan_out(monkeypatch):
+    calls = []
+    release = threading.Event()
+
+    def _fake(channel_id, *a, **k):
+        calls.append(channel_id)
+        release.wait(5)
+        return [{"url": channel_id}]
+
+    _patch_fan_out(monkeypatch, _fake)
+    state = _FakeState(("a",))
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(bridge._handle_stream_request(state, "movie", "tt1234567")))
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.2)
+    release.set()
+    for thread in threads:
+        thread.join(5)
+    assert calls == ["a"]
+    assert results == [{"streams": [{"url": "a"}]}] * 3
+
+
+def test_single_flight_forgets_idle_keys():
+    flights = bh.SingleFlight()
+    with flights.hold("k") as first:
+        assert first
+        with flights.hold("k", timeout=0.01) as second:
+            assert not second
+    assert flights._entries == {}
+
+
+# --- review fixes: match cache ------------------------------------------------
+
+
+def test_empty_search_is_not_cached_as_not_found(monkeypatch):
+    """A channel that swallowed its own HTTP error returns []; that must
+    not pin "not found" for the TTL."""
+    monkeypatch.setattr(bridge, "_MATCH_CACHE", bh.TTLCache(1800))
+    results = [[], [_MatchItem({"tmdb_id": "603", "title": "The Matrix", "year": "1999"})]]
+    _install_fake_channel_module(
+        monkeypatch, "flaky", search_fn=lambda item, title: results.pop(0), findvideos_fn=lambda item: [],
+    )
+    bridge._streams_for_channel("flaky", "tt1", "The Matrix", "1999", "603", None, None, "movie")
+    bridge._streams_for_channel("flaky", "tt1", "The Matrix", "1999", "603", None, None, "movie")
+    assert results == []
+
+
+def test_match_cached_by_a_request_without_episode_still_serves_episodes(monkeypatch):
+    monkeypatch.setattr(bridge, "_MATCH_CACHE", bh.TTLCache(1800))
+    show = _MatchItem({"tmdb_id": "603", "title": "The Matrix", "year": "1999"})
+    picked = []
+    episode = _EpisodeItem(1, 2)
+    _install_fake_channel_module(
+        monkeypatch, "sercache", search_fn=lambda item, title: [show],
+        episodios_fn=lambda show_item: [_EpisodeItem(1, 1), episode],
+        findvideos_fn=lambda item: picked.append(item) or [],
+    )
+    bridge._streams_for_channel("sercache", "tt1", "The Matrix", "1999", "603", None, None, "series")
+    bridge._streams_for_channel("sercache", "tt1", "The Matrix", "1999", "603", 1, 2, "series")
+    assert picked == [show, episode]
+
+
+# --- review fixes: ids, urls, sys.path ----------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["tt\u0661\u0662\u0663", "tt123:\u0661:2"])
+def test_parse_stream_id_rejects_non_ascii_digits(raw):
+    assert bh.parse_stream_id(raw) is None
+
+
+@pytest.mark.parametrize("url, ok", [
+    ("https://a.example/v.mp4", True), ("HTTP://a.example/v", True), ("magnet:?xt=urn:btih:abc", True),
+    ("file:///etc/passwd", False), ("plugin://plugin.video.x/?a=1", False), ("smb://nas/v.mkv", False),
+    ("", False), (None, False),
+])
+def test_is_stream_url(url, ok):
+    assert bh.is_stream_url(url) is ok
+
+
+def test_shape_video_urls_drops_non_web_schemes(monkeypatch):
+    monkeypatch.setattr(bridge, "_browser_user_agent", lambda: "UA")
+    streams = bridge._shape_video_urls(
+        "ch", "directo", types.SimpleNamespace(), "https://page", None,
+        [["a", "file:///etc/passwd"], ["b", "https://cdn.example/v.mp4"], ["c", "plugin://x/"]],
+    )
+    assert [s["url"] for s in streams] == ["https://cdn.example/v.mp4"]
+
+
+def test_install_s4me_path_puts_the_root_ahead_of_its_lib(monkeypatch):
+    monkeypatch.setattr(sys, "path", ["/other"])
+    bridge._install_s4me_path("/s4me")
+    assert sys.path[:2] == ["/s4me", "/s4me/lib"]

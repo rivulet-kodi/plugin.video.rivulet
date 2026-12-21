@@ -55,6 +55,7 @@ and `TTLCache` back for mega's deferred, on-demand resolve (see
 `bridge.py`'s own `_shape_mega_stream()`/`_resolve_mega_play()` for why
 mega cannot resolve at LIST time like every other server).
 """
+import contextlib
 import re
 import secrets
 import threading
@@ -87,7 +88,9 @@ MANIFEST = {
 #: a movie) or an IMDb id plus 1-based season/episode ("tt1234567:1:2",
 #: for a series episode) -- see https://github.com/Stremio/stremio-addon-sdk
 #: "Request stream" for the wire format this matches.
-_STREAM_ID_RE = re.compile(r"^(tt\d+)(?::(\d+):(\d+))?$")
+# ASCII digits only: `\d` alone also matches other scripts' digits, which
+# would reach the TMDB lookup as a non-ASCII id.
+_STREAM_ID_RE = re.compile(r"^(tt[0-9]+)(?::([0-9]+):([0-9]+))?$")
 
 
 #: Functions Kodi 19 moved from `xbmc` to `xbmcvfs` (and Kodi 20+ removed
@@ -477,6 +480,35 @@ class KeyedLocks:
             return self._locks.setdefault(key, threading.Lock())
 
 
+class SingleFlight:
+    """Serializes work per key: `hold(key)` is a context manager that lets
+    one caller at a time through for a key, so concurrent identical
+    requests wait for the first instead of each repeating the same
+    fan-out. Unlike `KeyedLocks` it forgets a key once nobody holds or
+    awaits it, so it does not grow with every title ever requested.
+    `hold()` yields False when `timeout` passes without getting the key."""
+
+    def __init__(self):
+        self._entries = {}  # key -> [lock, users]
+        self._guard = threading.Lock()
+
+    @contextlib.contextmanager
+    def hold(self, key, timeout=None):
+        with self._guard:
+            entry = self._entries.setdefault(key, [threading.Lock(), 0])
+            entry[1] += 1
+        acquired = entry[0].acquire(timeout=-1 if timeout is None else max(timeout, 0.0))
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                entry[0].release()
+            with self._guard:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del self._entries[key]
+
+
 def generate_play_key():
     """A fresh, unguessable id for one bridge-issued `/play/<key>` mega
     redirect (see `bridge.py`'s `_shape_mega_stream()`/`_resolve_mega_play()`
@@ -617,10 +649,13 @@ class TTLCache:
                 return None
             return value
 
-    def set(self, key, value):
+    def set(self, key, value, ttl_seconds=None):
+        """Store `value`; `ttl_seconds` overrides the cache's own TTL for
+        this one entry (partial results use a short one)."""
+        ttl = self._ttl if ttl_seconds is None else ttl_seconds
         with self._lock:
             self._purge_expired()
-            self._store[key] = (self._clock() + self._ttl, value)
+            self._store[key] = (self._clock() + ttl, value)
             self._store.move_to_end(key)
             while len(self._store) > self._max_size:
                 self._store.popitem(last=False)
@@ -735,6 +770,34 @@ ALLOWED_ORIGINS = frozenset((
 ))
 
 
+def host_allowed(host, port):
+    """True when a request's `Host` header names this bridge by its
+    loopback address and port. The bridge binds `127.0.0.1` only, so
+    anything else (a rebound DNS name, a LAN address) means a browser page
+    of another origin is talking to it."""
+    return (host or "").strip().lower() in ("127.0.0.1:%d" % port, "localhost:%d" % port)
+
+
+def origin_allowed(origin, allowed_origins=ALLOWED_ORIGINS):
+    """True when a request carries no `Origin` (non-browser callers) or
+    one in `ALLOWED_ORIGINS`."""
+    return origin is None or origin in allowed_origins
+
+
+#: URL schemes a stream may carry to Rivulet's player. Scraped pages are
+#: third-party content: `file://`, `plugin://` or `smb://` must never
+#: reach the player through them.
+STREAM_URL_SCHEMES = ("http", "https", "magnet")
+
+
+def is_stream_url(url):
+    """True when `url` is a string with a scheme in `STREAM_URL_SCHEMES`."""
+    if not isinstance(url, str):
+        return False
+    scheme, sep, _rest = url.strip().partition(":")
+    return bool(sep) and scheme.lower() in STREAM_URL_SCHEMES
+
+
 def cors_allow_origin(origin, allowed_origins=ALLOWED_ORIGINS):
     """The `Access-Control-Allow-Origin` header value to send back for a
     request's `Origin` header, or `None` to send no such header at all
@@ -767,8 +830,9 @@ def collect_with_budget(
     `on_error(key, exc)`, if given, is called for a task whose callable
     raised -- the exception itself is always swallowed.
     `on_late_complete(all_results)`, if given, is called from a background
-    daemon thread once EVERY task has finished (or `late_timeout` seconds
-    pass), but only when the budget ran out first. It receives every
+    daemon thread once EVERY task has finished successfully, but only when
+    the budget ran out first: it is not called when a task is still running
+    after `late_timeout` seconds or any task raised. It receives every
     task's results, not just the ones returned in time, so the caller can
     cache the complete answer for the next identical request: slow
     pipelines (a series needs search, episodes, sources and resolving)
@@ -778,11 +842,13 @@ def collect_with_budget(
     if not tasks:
         return results, False
     futures = {pool.submit(fn): key for key, fn in tasks.items()}
+    failed = []
 
     def _value_of(future):
         try:
             return future.result() or []
         except Exception as exc:  # noqa: BLE001 - one task's failure must never drop the others
+            failed.append(futures[future])
             if on_error is not None:
                 on_error(futures[future], exc)
             return []
@@ -793,7 +859,7 @@ def collect_with_budget(
         return results, True
 
     def _finish_late():
-        done, _pending = _futures_wait(list(futures), timeout=late_timeout)
+        done, pending = _futures_wait(list(futures), timeout=late_timeout)
         all_results = []
         for future in futures:
             if future in done:
@@ -802,7 +868,11 @@ def collect_with_budget(
                 try:
                     all_results.extend(future.result() or [])
                 except Exception:  # noqa: BLE001 - see above
-                    pass
+                    failed.append(futures[future])
+        if pending or failed:
+            # A straggler or a failed task makes this answer incomplete;
+            # it must not be handed over as "every channel finished".
+            return
         try:
             on_late_complete(all_results)
         except Exception:  # noqa: BLE001 - a caching callback must never kill the thread noisily

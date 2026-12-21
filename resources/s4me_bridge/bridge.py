@@ -135,6 +135,13 @@ _REQUEST_BUDGET_SECONDS = 11.0
 #: channel fan-out makes, in this process alone.
 _CHANNEL_IO_TIMEOUT_SECONDS = 8.0
 _CACHE_TTL_SECONDS = 30 * 60
+#: TTL for a response that may be incomplete (timed-out fan-out, a channel
+#: raising or serving its backoff cooldown): long enough to absorb a
+#: retry burst, short enough that the missing channels get another try.
+_PARTIAL_CACHE_TTL_SECONDS = 60
+#: At most this many uncached fan-outs run at once; each holds up to
+#: `_MAX_CHANNEL_WORKERS` threads on a low-power box.
+_MAX_CONCURRENT_FAN_OUTS = 3
 
 #: A channel whose pipeline raises `_CHANNEL_FAILURE_THRESHOLD` times in
 #: a row is skipped for `_CHANNEL_COOLDOWN_SECONDS` -- see
@@ -217,7 +224,8 @@ def _install_s4me_path(s4me_root):
     lib import ...` absolute imports resolve against its own tree. See
     this module's docstring for why Rivulet's own `lib` package is never
     involved here."""
-    for candidate in (s4me_root, os.path.join(s4me_root, "lib")):
+    # Reversed: each insert goes to index 0, so the root ends up first.
+    for candidate in (os.path.join(s4me_root, "lib"), s4me_root):
         if candidate not in sys.path:
             sys.path.insert(0, candidate)
 
@@ -374,6 +382,11 @@ _SERVER_LOCKS = bh.KeyedLocks()
 #: the search and the episodios() call, not just the search.
 _MATCH_CACHE = bh.TTLCache(_CACHE_TTL_SECONDS)
 
+#: One uncached fan-out per response-cache key at a time (see
+#: `_handle_stream_request()`), and a cap on how many run at once.
+_STREAM_FLIGHTS = bh.SingleFlight()
+_FAN_OUT_SLOTS = threading.BoundedSemaphore(_MAX_CONCURRENT_FAN_OUTS)
+
 #: Per-channel consecutive-failure tracker -- see `bh.ChannelBackoff` and
 #: `_channel_task()`.
 _CHANNEL_BACKOFF = bh.ChannelBackoff(
@@ -390,11 +403,13 @@ _BRIDGE_PORT = None
 #: key -> `(channel_id, raw_url)` for a mega server item awaiting its
 #: deferred `/play/<key>` resolve -- see `_shape_mega_stream()`'s
 #: docstring for why mega cannot resolve at LIST time like every other
-#: server. Shares `_CACHE_TTL_SECONDS` with `_BridgeState.cache`: a
-#: stream response offering this url can be served from that cache for
-#: just as long, so the key it references must stay valid at least that
-#: long too.
-_MEGA_PLAY_REGISTRY = bh.TTLCache(_CACHE_TTL_SECONDS, max_size=4096)
+#: server. A stream response offering this url can be served from
+#: `_BridgeState.cache` for `_CACHE_TTL_SECONDS` counted from when the
+#: fan-out FINISHES (up to the request budget plus the late-completion
+#: window after the key was created), so the key must outlive that too.
+_MEGA_PLAY_REGISTRY = bh.TTLCache(
+    _CACHE_TTL_SECONDS + _REQUEST_BUDGET_SECONDS + _LATE_COMPLETION_SECONDS + 60, max_size=4096,
+)
 
 #: key -> `{"client": <servers.mega Client>, "target": url}`. NOT a
 #: `TTLCache`: entries are pruned by the megaserver `Client`'s own
@@ -640,6 +655,8 @@ def _shape_video_urls(channel_id, server, server_item, page_url, quality, video_
             continue
         description, resolved = entry[0], entry[1]
         url, resolved_headers = bh.split_kodi_url(resolved)
+        if not bh.is_stream_url(url):
+            continue
         adaptive = bh.is_adaptive_entry(entry, manifest)
         headers = bh.playback_headers(
             server, page_url, referer, resolved_headers, user_agent, adaptive=adaptive,
@@ -676,6 +693,7 @@ def _streams_for_channel(channel_id, imdb_id, title, year, tmdb_id, season, epis
     cached = _MATCH_CACHE.get(cache_key)
     if cached is not None:
         matched, episodes = cached
+        searched_something = True
     else:
         results = _search_channel(channel_id, title, content_type)
         if results is None:
@@ -687,10 +705,21 @@ def _streams_for_channel(channel_id, imdb_id, title, year, tmdb_id, season, epis
                 matched = candidate
                 break
         episodes = None
-        if matched is not None and season is not None and episode is not None:
-            episodes = _episodes_list(channel_id, matched)
-            if episodes is None:
-                raise _ChannelStageFailed("channel %s episodios() raised" % channel_id)
+        # An empty search is indistinguishable from a channel that
+        # swallowed its own HTTP error and returned nothing.
+        searched_something = bool(results)
+
+    wants_episode = matched is not None and season is not None and episode is not None
+    # `episodes` is empty on a hit cached by a request that named no
+    # episode (or by a series listing that came back empty): fetch it now.
+    fetched_episodes = False
+    if wants_episode and not episodes:
+        episodes = _episodes_list(channel_id, matched)
+        if episodes is None:
+            raise _ChannelStageFailed("channel %s episodios() raised" % channel_id)
+        fetched_episodes = True
+    cacheable = searched_something and (not wants_episode or episodes)
+    if cacheable and (cached is None or fetched_episodes):
         _MATCH_CACHE.set(cache_key, (matched, episodes))
 
     if matched is None:
@@ -778,6 +807,27 @@ def _handle_stream_request(state, content_type_param, id_param):
         return {"streams": cached}
 
     budget = bh.Budget(_REQUEST_BUDGET_SECONDS)
+    # Identical requests (a Rivulet retry, Stremio prefetch) wait for the
+    # first one and are then served from the cache it filled, instead of
+    # each repeating the whole TMDB lookup and scraper fan-out.
+    with _STREAM_FLIGHTS.hold(cache_key, timeout=budget.remaining()) as first:
+        if not first:
+            return {"streams": []}
+        cached = state.cache.get(cache_key)
+        if cached is not None:
+            return {"streams": cached}
+        if not _FAN_OUT_SLOTS.acquire(timeout=max(budget.remaining(), 0.0)):
+            return {"streams": []}
+        try:
+            return _fan_out(
+                state, content_type_param, id_param, parsed, channels, cache_key, budget,
+            )
+        finally:
+            _FAN_OUT_SLOTS.release()
+
+
+def _fan_out(state, content_type_param, id_param, parsed, channels, cache_key, budget):
+    imdb_id, season, episode = parsed
     search_type = "tv" if content_type_param == "series" else "movie"
     resolved = _resolve_title(imdb_id, search_type)
     if resolved is None:
@@ -786,11 +836,20 @@ def _handle_stream_request(state, content_type_param, id_param):
 
     streams = []
     timed_out = False
+    errored = False
     # A channel currently serving its `bh.ChannelBackoff` cooldown is
     # skipped outright -- not even submitted to the pool -- so a
     # persistently broken channel costs this request nothing beyond one
     # dict lookup, instead of a full worker slot and I/O timeout.
     available_channels = tuple(c for c in channels if _CHANNEL_BACKOFF.is_available(c))
+    # A result missing a channel (backoff) is partial however it finished.
+    skipped_channels = len(available_channels) < len(channels)
+
+    def _on_error(channel_id, exc):
+        nonlocal errored
+        errored = True
+        _log_channel_error(channel_id, exc)
+
     if available_channels:
         pool = ThreadPoolExecutor(max_workers=min(_MAX_CHANNEL_WORKERS, len(available_channels)))
         tasks = {
@@ -803,9 +862,15 @@ def _handle_stream_request(state, content_type_param, id_param):
         try:
             def _cache_late(all_streams):
                 # The fan-out outlived the request budget; once every
-                # channel has finished, cache the complete answer so the
-                # next request for this title is served instantly.
-                state.cache.set(cache_key, all_streams)
+                # channel has finished without error, cache the complete
+                # answer so the next request for this title is served
+                # instantly.
+                if not all_streams:
+                    return
+                state.cache.set(
+                    cache_key, all_streams,
+                    ttl_seconds=_PARTIAL_CACHE_TTL_SECONDS if skipped_channels else None,
+                )
                 _log(
                     "late fan-out finished for %s, cached %d result(s)"
                     % (id_param, len(all_streams)),
@@ -813,7 +878,7 @@ def _handle_stream_request(state, content_type_param, id_param):
 
             streams, timed_out = bh.collect_with_budget(
                 pool, tasks, budget,
-                on_error=_log_channel_error,
+                on_error=_on_error,
                 on_late_complete=_cache_late,
                 late_timeout=_LATE_COMPLETION_SECONDS,
             )
@@ -830,12 +895,16 @@ def _handle_stream_request(state, content_type_param, id_param):
                 % (_REQUEST_BUDGET_SECONDS, len(streams))
             )
 
-    # A timed-out fan-out only reflects whichever channels happened to
-    # finish first -- caching that partial would keep re-serving it for
-    # the full _CACHE_TTL_SECONDS (30 minutes). The complete result is
-    # cached instead by _cache_late() above once the stragglers finish.
-    if not timed_out:
-        state.cache.set(cache_key, streams)
+    # Never cache "no streams": it is equally what a network blip, a
+    # swallowed channel error or a slow channel produces, and would hide
+    # the title for the full TTL. A result that may be missing channels
+    # (timeout, error, backoff) is cached only briefly; _cache_late()
+    # replaces a timed-out one with the complete answer.
+    if streams:
+        complete = not (timed_out or errored or skipped_channels)
+        state.cache.set(
+            cache_key, streams, ttl_seconds=None if complete else _PARTIAL_CACHE_TTL_SECONDS,
+        )
     return {"streams": streams}
 
 
@@ -864,7 +933,22 @@ def _make_handler(state):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        def _foreign_request(self):
+            """True (after answering 403) for a request a browser page of
+            another origin made: a `Host` that is not this bridge's own
+            loopback address (DNS rebinding makes such a page same-origin,
+            so CORS no longer protects anything) or an `Origin` outside
+            `bh.ALLOWED_ORIGINS`."""
+            if bh.host_allowed(self.headers.get("Host"), _BRIDGE_PORT) and bh.origin_allowed(
+                self.headers.get("Origin"),
+            ):
+                return False
+            self._send_json({"error": "forbidden"}, status=403)
+            return True
+
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's own naming convention
+            if self._foreign_request():
+                return
             path = self.path.split("?", 1)[0]
             # Decode each segment: Rivulet (like stremio-core's
             # URI_COMPONENT_ENCODE_SET) sends a series id as
@@ -902,6 +986,8 @@ def _make_handler(state):
                 self._send_json({"error": "internal error"}, status=500)
 
         def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's own naming convention
+            if self._foreign_request():
+                return
             path = self.path.split("?", 1)[0]
             try:
                 if path == "/shutdown":

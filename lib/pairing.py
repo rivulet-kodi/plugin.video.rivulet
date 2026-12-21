@@ -296,7 +296,9 @@ def respond(method, path, body, session, strings):
 
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
-    timeout = 10.0
+    # Per socket read; short so a few stalled connections cannot hold all
+    # the connection slots (see `_Server`) away from the phone.
+    timeout = 5.0
 
     def log_message(self, fmt, *args):
         """Silence. The default line is the request path, and a future
