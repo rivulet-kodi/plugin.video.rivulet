@@ -1198,8 +1198,10 @@ def _wait_for_playback_end_loop(player, monitor, start_timeout, tick, outro):
             if outro.outcome == outrobinge.INTERRUPTED and ended:
                 # The file ended while the credits countdown ran: that is its
                 # outcome (play on), not a reason to ask a second time.
+                log('streamswindow: outro countdown interrupted by the end of the file, playing on', xbmc.LOGINFO)
                 outro.confirmed = True
             elif outro.outcome == outrobinge.INTERRUPTED:
+                log('streamswindow: outro countdown interrupted by a user stop, nothing plays next', xbmc.LOGINFO)
                 outro.prepared = None           # the viewer stopped: nothing plays next
             elif ended:
                 return True, False              # Back on the countdown: not now, as declined
@@ -2009,6 +2011,8 @@ def _new_outro_binge(stype, meta, sid, video_id, binge_group):
     id that is not IMDb's, no next episode, a setting off)."""
     if stype != 'series' or video_id is None or not meta:
         return None
+    import xbmc
+
     from lib.ui.compat import log, setting_bool, setting_int
 
     if not (setting_bool(_BINGE_ENABLE_SETTING, True) and setting_bool(_SKIP_ENABLE_SETTING, True)
@@ -2027,6 +2031,7 @@ def _new_outro_binge(stype, meta, sid, video_id, binge_group):
         _binge_countdown, _binge_label(candidate),
         lambda fields: _publish_to_now_playing(stype, video_id, fields),
         log=lambda message: log('streamswindow: %s' % message),
+        info=lambda message: log('streamswindow: %s' % message, xbmc.LOGINFO),
     )
 
 

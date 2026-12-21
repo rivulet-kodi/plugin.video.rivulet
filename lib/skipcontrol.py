@@ -72,6 +72,16 @@ def _spawn_thread(target):
     thread.start()
 
 
+def _lookup_line(identity, duration_s, segments):
+    """The one line a playback's lookup is logged as: the episode, what
+    was kept (with source and quality), how each provider answered and what
+    was dropped."""
+    imdb, season, episode = identity
+    what = imdb if season is None else '%s S%dE%d' % (imdb, season, episode)
+    return 'skip: %s (duration %ds): %s; %s' % (
+        what, duration_s or 0, seg.describe(segments), getattr(segments, 'report', '') or 'providers unknown')
+
+
 class _Playback:
     """The skip state of one playback."""
 
@@ -86,15 +96,18 @@ class _Playback:
 
 
 class SkipController:
-    def __init__(self, setting_bool, overlay, notify, log, lookup=skipproviders.lookup, spawn=_spawn_thread):
+    def __init__(self, setting_bool, overlay, notify, log, lookup=skipproviders.lookup, spawn=_spawn_thread,
+                 info=None):
         """`setting_bool(key, default)`, `notify(string_id)`, `log(message)`
         and `spawn(target)` are plain callables; `overlay` has the
         `SkipOverlay` surface (`show(string_id)`, `hide()`, `take_press()`,
-        `take_dismiss()`)."""
+        `take_dismiss()`). `log` takes failures; `info(message)` (optional)
+        takes the one-line account of what the feature did."""
         self._setting_bool = setting_bool
         self._overlay = overlay
         self._notify = notify
         self._log = log
+        self._info = info or (lambda message: None)
         self._lookup = lookup
         self._spawn = spawn
         self._playback = None
@@ -117,6 +130,7 @@ class SkipController:
             def work():
                 try:
                     playback.segments = self._lookup(*identity, duration_s)
+                    self._info(_lookup_line(identity, duration_s, playback.segments))
                 except Exception as exc:  # noqa: BLE001 - a lookup must never raise out of its thread
                     self._log('skip segments lookup failed: %r' % (exc,))
                     playback.segments = {}
@@ -200,10 +214,11 @@ class SkipController:
         shown = playback.shown
         if shown is not None:
             if self._overlay.take_press():
-                self._skip(playback, shown, seek)
+                self._skip(playback, shown, seek, position_ms)
                 return
             if self._overlay.take_dismiss():
                 playback.done.add(shown.kind)
+                self._info('skip: %s button dismissed with Back at %.1fs' % (shown.kind, position_ms / 1000.0))
                 self._hide(playback)
                 return
         segment = self._current(playback, position_ms, armed)
@@ -213,7 +228,7 @@ class SkipController:
             return
         if segment.kind in _AUTO_KINDS and self._setting_bool(SETTING_AUTO, False):
             self._hide(playback)
-            self._skip(playback, segment, seek, automatic=True)
+            self._skip(playback, segment, seek, position_ms, automatic=True)
             return
         if not fullscreen:
             if shown is not None:
@@ -228,6 +243,8 @@ class SkipController:
                 self._hide(playback)
                 return
             playback.shown = segment
+            self._info('skip: %s button shown at %.1fs (segment %.1f-%.1fs)' % (
+                segment.kind, position_ms / 1000.0, segment.start_ms / 1000.0, segment.end_ms / 1000.0))
 
     def _current(self, playback, position_ms, armed):
         """The segment to act on at `position_ms`: one that is not done yet,
@@ -259,14 +276,17 @@ class SkipController:
             return POST_CREDITS_BUTTON_STRING
         return BUTTON_STRINGS[segment.kind]
 
-    def _skip(self, playback, segment, seek, automatic=False):
+    def _skip(self, playback, segment, seek, position_ms, automatic=False):
         playback.done.add(segment.kind)
         self._hide(playback)
+        target_ms = self._target(playback, segment)
         try:
-            seek(self._target(playback, segment) / 1000.0)
+            seek(target_ms / 1000.0)
         except Exception as exc:  # noqa: BLE001 - a failed seek only costs the skip
             self._log('skip segments seek failed: %r' % (exc,))
             return
+        self._info('skip: %s %s, seek %.1fs -> %.1fs' % (
+            segment.kind, 'auto-skipped' if automatic else 'button pressed', position_ms / 1000.0, target_ms / 1000.0))
         if automatic:
             self._notify(SKIPPED_STRINGS[segment.kind])
 

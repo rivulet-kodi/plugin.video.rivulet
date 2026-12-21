@@ -10,6 +10,7 @@ import pytest
 
 from lib import skipcontrol as sc
 from lib.skipsegments import Segment
+from lib.stremio.skipproviders import Segments
 from tests.kodistubs import install_kodi_stubs
 
 DUR_MS = 2700000
@@ -63,16 +64,19 @@ class Harness:
         self.settings = {'skip_segments_enable': True, 'skip_segments_auto': False,
                          'skip_segments_outro': True, 'binge_enable': True}
         self.settings.update(settings or {})
-        self.toasts, self.seeks, self.logs, self.lookups = [], [], [], []
+        self.toasts, self.seeks, self.logs, self.lookups, self.infos = [], [], [], [], []
         self._segments = SEGMENTS if segments is None else segments
 
         def lookup(*args):
             self.lookups.append(args)
-            return dict(self._segments)
+            answer = Segments(self._segments)
+            answer.report = getattr(self._segments, 'report', '')
+            return answer
 
         self.ctl = sc.SkipController(
             lambda key, default: self.settings.get(key, default), self.overlay,
-            self.toasts.append, self.logs.append, lookup=lookup, spawn=lambda target: target())
+            self.toasts.append, self.logs.append, lookup=lookup, spawn=lambda target: target(),
+            info=self.infos.append)
         self.ctl.begin(context, 2700)
 
     def tick(self, seconds, armed=False, fullscreen=True):
@@ -357,3 +361,33 @@ def test_only_a_trusted_outro_drives_the_watched_rule():
                               ('agnostic', None), ('unverified', None)):
         outro = Segment('outro', 2500000, 2680000, 'skipdb', quality)
         assert Harness(segments={'outro': outro}).ctl.outro_start_ms() == expected
+
+
+def test_the_lookup_is_summarised_once_with_what_was_kept_and_why_not():
+    answer = Segments(SEGMENTS)
+    answer.report = 'skipdb ok, introdb timeout; dropped: intro introdb (disagrees with skipdb)'
+    h = Harness(segments=answer)
+    h.ctl.end()
+    lines = [line for line in h.infos if line.startswith('skip: tt0903747 S5E14')]
+    assert len(lines) == 1
+    assert 'duration 2700s' in lines[0] and 'skipdb/exact' in lines[0]
+    assert 'introdb timeout' in lines[0] and 'dropped: intro introdb' in lines[0]
+
+
+def test_button_press_dismissal_and_auto_skip_are_each_logged_once():
+    h = Harness()
+    h.tick(61)
+    h.tick(65)
+    assert len([line for line in h.infos if 'intro button shown' in line]) == 1
+    h.overlay.press = True
+    h.tick(66)
+    assert len([line for line in h.infos if 'button pressed' in line and '66.0s -> 120.0s' in line]) == 1
+    h = Harness()
+    h.tick(61)
+    h.overlay.back = True
+    h.tick(62)
+    assert len([line for line in h.infos if 'dismissed' in line]) == 1
+    h = Harness(settings={'skip_segments_auto': True})
+    h.tick(61)
+    h.tick(70)
+    assert len([line for line in h.infos if 'auto-skipped' in line and '61.0s -> 120.0s' in line]) == 1

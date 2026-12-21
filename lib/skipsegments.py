@@ -220,7 +220,14 @@ def _pick(skipdb, introdb):
     return skipdb if skipdb.quality in TRUSTED_QUALITIES else None
 
 
-def merge_segments(skipdb, introdb, duration_ms, movie=False):
+def _drop_reason(segment, duration_ms):
+    """Why `validate` refused `segment` (for the log; never decides anything)."""
+    if duration_ms and duration_ms > 0 and segment.end_ms > duration_ms + DURATION_TOLERANCE_MS:
+        return 'out of range'
+    return 'invalid'
+
+
+def merge_segments(skipdb, introdb, duration_ms, movie=False, dropped=None):
     """The validated `{kind: Segment}` of both providers' parsed answers
     (:func:`parse_skipdb`, :func:`parse_introdb`). Never raises.
 
@@ -231,17 +238,28 @@ def merge_segments(skipdb, introdb, duration_ms, movie=False):
     with an unmatched SkipDB answer drops the kind. `post_credits` is only
     ever a movie's and only with a valid outro it starts inside or after;
     the outro is cut to end where the scene begins, so skipping the
-    credits never skips the scene."""
+    credits never skips the scene.
+
+    `dropped`, when a list, receives one ``'<kind> <source> (<reason>)'``
+    string per provider segment that did not make it (for the log only)."""
     try:
         merged = {}
         for kind in KINDS:
             first = skipdb.get(kind) if isinstance(skipdb, dict) else None
             second = introdb.get(kind) if isinstance(introdb, dict) else None
+            for candidate in (first, second):
+                if candidate is not None and not validate(candidate, duration_ms) and dropped is not None:
+                    dropped.append('%s %s (%s)' % (kind, candidate.source, _drop_reason(candidate, duration_ms)))
             first = first if first is not None and validate(first, duration_ms) else None
             second = second if second is not None and validate(second, duration_ms) else None
             picked = _pick(first, second)
             if picked is not None:
                 merged[kind] = picked
+            if dropped is not None and first is not None and second is not None and picked is not second:
+                if picked is first:
+                    dropped.append('%s %s (disagrees with %s)' % (kind, second.source, first.source))
+                else:
+                    dropped.append('%s %s and %s (disagree, %s unmatched)' % (kind, first.source, second.source, first.source))
         return _settle_post_credits(merged, movie)
     except Exception:  # noqa: BLE001 - arbitrary provider payloads must degrade to "no segments", never raise
         return {}
@@ -261,6 +279,17 @@ def _settle_post_credits(merged, movie):
         merged[OUTRO] = outro._replace(end_ms=post.start_ms)
     merged[POST_CREDITS] = post
     return merged
+
+
+def describe(segments):
+    """`segments` as one log line fragment: ``intro 2.0-92.0 skipdb/exact,
+    outro 3195.7-3220.2 introdb/unverified; recap none`` (seconds)."""
+    kept = ['%s %.1f-%.1f %s/%s' % (segment.kind, segment.start_ms / 1000.0, segment.end_ms / 1000.0,
+                                     segment.source, segment.quality)
+            for segment in (segments.get(kind) for kind in KINDS) if segment is not None]
+    missing = [kind for kind in (INTRO, RECAP, OUTRO) if kind not in segments]
+    absent = ', '.join('%s none' % kind for kind in missing)
+    return '; '.join(part for part in (', '.join(kept), absent) if part)
 
 
 def outro_start_ms(segments):

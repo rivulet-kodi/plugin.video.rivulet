@@ -99,3 +99,14 @@ def test_the_provider_timeout_reaches_fetch_json(monkeypatch):
     monkeypatch.setattr(sp.addons, 'fetch_json', fake_fetch_json)
     sp.lookup('tt0903747', 5, 14, DUR_S, session_factory=lambda: FakeSession())
     assert seen == [5, 5] and sp.TIMEOUT_SECONDS == 5
+
+
+def test_the_report_names_each_providers_answer_and_what_was_dropped():
+    sp.addons._ensure_requests()        # the real session factory does this before any request
+    timeout = requests.exceptions.ReadTimeout('slow')
+    got = _lookup(_session(_ok(INTRO), timeout))
+    assert got.report == 'skipdb ok, introdb timeout'
+    far = {'intro': {'start_ms': 200000, 'end_ms': 260000}}
+    got = _lookup(_session(_ok(INTRO), _ok(far)))
+    assert 'skipdb ok, introdb ok' in got.report and 'dropped: intro introdb (disagrees with skipdb)' in got.report
+    assert got.report == _lookup(_session(_ok(INTRO), _ok(far))).report     # a cached answer keeps it

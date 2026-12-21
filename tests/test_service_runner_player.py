@@ -1713,3 +1713,21 @@ def test_a_terminal_callback_without_an_accepted_playback_leaves_the_skip_sessio
     with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False, skip=skip) as (_env, player, _):
         player.onPlayBackStopped()
     assert ('end',) not in skip.calls
+
+
+def test_the_final_push_logs_once_whether_the_trusted_outro_or_the_ratio_finished_the_episode():
+    def final_logs(outro_ms, positions):
+        context = _series_context(video_ids=['tt1:1:1', 'tt1:1:2'], next_video_id='tt1:1:2')
+        store = _FakeProgressStore(now_playing=context, auth={'authKey': 'tok'})
+        api = _FakeProgressAPI(datastore_get_result=[_account_record(timeOffset=1000)])
+        with _progress_player_env(store, api, sync_enabled=True, skip=_FakeSkip(outro_start_ms=outro_ms)) as (env, player, logs):
+            player.onAVStarted()
+            _play_through(env, player, positions)
+            player.onPlayBackStopped()
+        return [message for _level, message in logs if message.startswith('watched:')]
+
+    by_outro = final_logs(70000, [2.0, 68.0])
+    assert len(by_outro) == 1 and 'outro' in by_outro[0] and '70.0' in by_outro[0]
+    by_ratio = final_logs(None, [2.0, 95.0])
+    assert len(by_ratio) == 1 and 'ratio' in by_ratio[0]
+    assert final_logs(None, [2.0, 68.0]) == []      # not finished: nothing to say
