@@ -35,7 +35,7 @@ MDBLIST_URL = 'https://api.mdblist.com/'
 
 _TIMEOUT = 8
 
-_IMDB_RE = re.compile(r'tt\d{7,8}')
+_IMDB_RE = re.compile(r'tt[0-9]{7,8}')
 
 _EMPTY = frozenset(('n/a', 'na', 'none', 'null'))
 
