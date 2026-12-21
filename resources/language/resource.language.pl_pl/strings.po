@@ -1643,3 +1643,71 @@ msgstr "Pokazuje tylko źródła, w których nazwie jest FEL. Gdy ich nie ma, wy
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "Źródła Dolby Vision FEL/P7 ukryte przez limit rozmiaru: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "Pomiń intro"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "Pomiń streszczenie"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "Pomiń napisy końcowe"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "Przejdź do sceny po napisach"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "Pominięto intro"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "Pominięto streszczenie"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "Intra, streszczenia i napisy końcowe"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "Pokazuj przyciski pomijania"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "Automatycznie pomijaj intra i streszczenia"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "Użyj napisów końcowych do następnego odcinka i statusu obejrzenia"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Pokazuje przycisk „Pomiń intro”, „Pomiń streszczenie” lub „Pomiń napisy końcowe” podczas ich trwania. Czasy pochodzą ze społecznościowych baz SkipDB i IntroDB. Do wyszukania do obu wysyłany jest identyfikator IMDb tytułu oraz, w przypadku odcinka, numer sezonu i odcinka (długość wideo tylko do SkipDB)."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "Samodzielnie pomija intra i streszczenia przy pierwszym ich rozpoczęciu, z krótkim powiadomieniem. Napisy końcowe nigdy nie są pomijane automatycznie."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "Uruchamia odliczanie do następnego odcinka na początku napisów końcowych zamiast na końcu pliku i od tego momentu uznaje odcinek za obejrzany. Bez znanych napisów nic się nie zmienia."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "Zawiera dane z SkipDB (skipdb.tv) i IntroDB (introdb.app), dostępne na licencji ODbL."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "O danych do pomijania"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "Skąd pochodzą czasy intra, streszczenia i napisów końcowych."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet tylko odczytuje te bazy. Niczego nie wysyła i nie przechowuje ich kopii."

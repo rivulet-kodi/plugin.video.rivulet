@@ -1643,3 +1643,71 @@ msgstr "Toont alleen bronnen waarvan de naam FEL vermeldt. Zijn er geen, dan wor
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "Door de groottelimiet verborgen Dolby Vision FEL/P7-bronnen: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "Intro overslaan"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "Terugblik overslaan"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "Aftiteling overslaan"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "Naar de scène na de aftiteling"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "Intro overgeslagen"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "Terugblik overgeslagen"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "Intro’s, terugblikken en aftitelingen"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "Overslaan-knoppen tonen"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "Intro’s en terugblikken automatisch overslaan"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "Aftiteling gebruiken voor de volgende aflevering en de gezien-status"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Toont een knop ‘Intro overslaan’, ‘Terugblik overslaan’ of ‘Aftiteling overslaan’ terwijl die loopt. De tijden komen uit de communitydatabases SkipDB en IntroDB. Om ze op te zoeken worden de IMDb-id van de titel en, bij een aflevering, het seizoens- en afleveringsnummer naar beide gestuurd (de videoduur alleen naar SkipDB)."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "Slaat intro’s en terugblikken de eerste keer dat ze beginnen zelf over, met een korte melding. De aftiteling wordt nooit automatisch overgeslagen."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "Start de aftelling voor de volgende aflevering zodra de aftiteling begint in plaats van aan het einde van het bestand, en telt de aflevering vanaf dan als bekeken. Zonder bekende aftiteling verandert er niets."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "Bevat gegevens van SkipDB (skipdb.tv) en IntroDB (introdb.app), beschikbaar onder de ODbL."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "Over de overslaan-gegevens"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "Waar de tijden voor intro, terugblik en aftiteling vandaan komen."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet leest deze databases alleen. Het verstuurt niets en bewaart er geen kopie van."

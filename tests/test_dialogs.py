@@ -502,3 +502,19 @@ def test_getcontrol_raises_non_existent_control_for_an_undeclared_id(load_dialog
 
     with pytest.raises(RuntimeError, match='Non-Existent Control'):
         window.getControl(99999)
+
+
+def test_countdown_ends_with_none_once_should_stop_fires(load_dialogs):
+    d = load_dialogs().dialogs
+    polls = []
+
+    def should_stop():
+        polls.append(1)
+        return len(polls) >= 3
+
+    countdown = d.RivuletCountdown()
+    assert countdown.run('Next', 'Playing', 10, monitor=_ScriptedMonitor(), should_stop=should_stop) is None
+    assert len(polls) == 3 and countdown._window is None
+    # A stop in the very last second is honoured too, not turned into a play-now.
+    assert d.RivuletCountdown().run('Next', 'Playing', 1, monitor=_ScriptedMonitor(),
+                                    should_stop=lambda: True) is None

@@ -1643,3 +1643,71 @@ msgstr "Mostra solo le sorgenti il cui nome indica FEL. Se non ce ne sono, vengo
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "Sorgenti Dolby Vision FEL/P7 nascoste dal limite di dimensione: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "Salta intro"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "Salta riassunto"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "Salta titoli di coda"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "Vai alla scena dopo i titoli di coda"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "Intro saltata"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "Riassunto saltato"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "Intro, riassunti e titoli di coda"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "Mostra i pulsanti per saltare"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "Salta automaticamente intro e riassunti"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "Usa i titoli di coda per l’episodio successivo e lo stato di visto"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Mostra un pulsante «Salta intro», «Salta riassunto» o «Salta titoli di coda» mentre sono in corso. I tempi arrivano dai database della community SkipDB e IntroDB. Per cercarli, a entrambi vengono inviati l’id IMDb del titolo e, per un episodio, stagione e numero dell’episodio (la durata del video solo a SkipDB)."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "Salta da solo intro e riassunti la prima volta che iniziano, con un breve avviso. I titoli di coda non vengono mai saltati in automatico."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "Avvia il conto alla rovescia dell’episodio successivo all’inizio dei titoli di coda anziché alla fine del file, e da lì considera l’episodio concluso. Senza titoli di coda noti non cambia nulla."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "Contiene dati di SkipDB (skipdb.tv) e IntroDB (introdb.app), disponibili con licenza ODbL."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "Informazioni sui dati per saltare"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "Da dove arrivano i tempi di intro, riassunto e titoli di coda."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet legge soltanto questi database. Non invia nulla e non ne conserva copie."

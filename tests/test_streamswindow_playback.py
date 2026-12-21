@@ -2296,3 +2296,293 @@ def test_binge_watch_with_fel_only_plays_the_fel_stream_and_stops_when_there_is_
     sw2, starts2, played2 = _binge_filter_setup(ctx2, monkeypatch, [plain])
     sw2.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1')
     assert played2 == [] and starts2 == ['s1e1', 's1e1']
+
+
+# ---------------------------------------------------------------------------
+# Credits-driven countdown (lib.outrobinge wired into _wait_for_playback_end()
+# and _try_binge_watch()).
+# ---------------------------------------------------------------------------
+
+
+class _CreditsPlayer(_ScriptedPlayer):
+    """A `_ScriptedPlayer` that has a clock and can be stopped: `stop()`
+    ends the scripted playback and, like Kodi, announces a user-style stop."""
+
+    def __init__(self, positions, total=2700.0):
+        super().__init__(is_playing=lambda n: not self.stopped and n <= len(positions) + 1)
+        self.positions = positions
+        self.total = total
+        self.stopped = False
+        self.stop_fails = False
+        self.position = 0.0
+        self.stop_calls = 0
+
+    def isPlaying(self):
+        playing = super().isPlaying()
+        if playing and self.positions:
+            self.position = self.positions.pop(0)
+        return playing
+
+    def getTime(self):
+        return self.position
+
+    def getTotalTime(self):
+        return self.total
+
+    def stop(self):
+        self.stop_calls += 1
+        if self.stop_fails:
+            raise RuntimeError('stop failed')
+        self.stopped = True
+
+
+class _FakeOutro:
+    def __init__(self, verdict):
+        self.verdict = verdict
+        self.ticks = []
+        self.confirmed = True
+        self.prepared = ('pairs', {}, {})
+        self.closed = False
+        self.outcome = None
+
+    def tick(self, position, total, still_playing=None):
+        self.ticks.append((position, total))
+        return self.verdict if position >= 2500 else None
+
+    def close(self):
+        self.closed = True
+
+
+def test_wait_for_playback_end_stops_the_player_when_the_credits_countdown_is_confirmed(load_streamswindow):
+    from lib import outrobinge
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([100.0, 2400.0, 2500.0, 2501.0, 2502.0, 2503.0, 2504.0, 2505.0])
+    outro = _FakeOutro(outrobinge.HANDOFF)
+
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
+                                       outro=outro)
+
+    assert result == (True, True)          # an end like any other, not a user stop
+    assert player.stop_calls == 1 and player.ended_naturally
+    assert outro.ticks and all(total == 2700.0 for _p, total in outro.ticks)
+
+
+def test_wait_for_playback_end_credits_abort_returns_false(load_streamswindow):
+    from lib import outrobinge
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([2600.0, 2601.0])
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
+                                       outro=_FakeOutro(outrobinge.ABORT))
+    assert result == (False, False) and player.stop_calls == 0
+
+
+def test_wait_for_playback_end_failed_stop_keeps_playing_and_forgets_the_countdown(load_streamswindow):
+    from lib import outrobinge
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([2600.0, 2698.0, 2699.0])
+    player.stop_fails = True
+    outro = _FakeOutro(outrobinge.HANDOFF)
+    player.ended_naturally = True  # the file then plays out
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
+                                       outro=outro)
+    assert result == (True, True) and outro.confirmed is False and outro.prepared is None
+
+
+def test_wait_for_playback_end_without_an_outro_is_unchanged(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([2600.0])
+    assert sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1) \
+        == (True, False)
+    assert player.stop_calls == 0
+
+
+def test_binge_watch_after_a_confirmed_credits_countdown_plays_without_a_second_one(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    stream = {'name': 'E2', 'url': 'https://a.example/e2.mp4'}
+    outro = _FakeOutro(None)
+    outro.candidate = {'id': 's1e2'}
+    outro.prepared = ([('info', stream)], {'binge_group': 'g'}, stream)
+    monkeypatch.setattr(sw, '_binge_countdown', lambda *a: pytest.fail('countdown shown twice'))
+    monkeypatch.setattr(sw, '_prepare_next_episode', lambda *a: pytest.fail('streams fetched twice'))
+    played = []
+    monkeypatch.setattr(ctx.player, 'play_direct',
+                        lambda stream, stype, sid, **kw: played.append((stream, sid)) or True)
+    monkeypatch.setattr(sw, '_wait_for_playback_end', lambda player=None, outro=None: (False, False))
+
+    result = sw._try_binge_watch('series', _TWO_EPISODE_SERIES_META, None, None, 's1e1', {}, outro)
+
+    assert result is False and played == [(stream, 's1e2')]
+
+
+def test_binge_watch_without_a_confirmed_countdown_still_counts_down_after_the_end(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    stream = {'name': 'E2', 'url': 'https://a.example/e2.mp4'}
+    outro = _FakeOutro(None)
+    outro.confirmed = False
+    outro.candidate = {'id': 's1e2'}
+    monkeypatch.setattr(sw, '_prepare_next_episode', lambda *a: ([('i', stream)], {}, stream))
+    countdowns = []
+    monkeypatch.setattr(sw, '_binge_countdown', lambda label, secs: countdowns.append(label) or None)
+    assert sw._try_binge_watch('series', _TWO_EPISODE_SERIES_META, None, None, 's1e1', {}, outro) is None
+    assert len(countdowns) == 1
+
+
+def _outro_settings(ctx, **overrides):
+    settings = {'binge_enable': True, 'skip_segments_enable': True, 'skip_segments_outro': True}
+    settings.update(overrides)
+    ctx.env.addon.settings.update(settings)
+
+
+def test_new_outro_binge_needs_a_series_a_next_episode_an_imdb_id_and_all_three_settings(load_streamswindow):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    meta = {'id': 'tt0903747', 'videos': [
+        {'id': 'tt0903747:1:1', 'season': 1, 'episode': 1}, {'id': 'tt0903747:1:2', 'season': 1, 'episode': 2}]}
+    _outro_settings(ctx)
+    built = sw._new_outro_binge('series', meta, 'tt0903747', 'tt0903747:1:1', None)
+    assert built is not None and built.identity == ('tt0903747', 1, 1) and built.candidate['id'] == 'tt0903747:1:2'
+    assert sw._new_outro_binge('series', meta, 'tt0903747', 'tt0903747:1:2', None) is None   # last episode
+    assert sw._new_outro_binge('movie', meta, 'tt0903747', 'tt0903747:1:1', None) is None
+    assert sw._new_outro_binge('series', {'id': 'kitsu:1', 'videos': meta['videos']}, 'kitsu:1',
+                               'tt0903747:1:1', None) is None
+    for key in ('binge_enable', 'skip_segments_enable', 'skip_segments_outro'):
+        _outro_settings(ctx, **{key: False})
+        assert sw._new_outro_binge('series', meta, 'tt0903747', 'tt0903747:1:1', None) is None
+        _outro_settings(ctx)
+
+
+def test_a_stop_during_the_countdown_is_a_user_stop_not_a_hand_off(load_streamswindow):
+    from lib import outrobinge
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([100.0, 2500.0])
+
+    class StoppedOutro(_FakeOutro):
+        def tick(self, position, total, still_playing=None):
+            if position >= 2500:
+                player.stopped = True       # the viewer stopped while the countdown ran
+                return outrobinge.HANDOFF
+            return None
+
+    outro = StoppedOutro(outrobinge.HANDOFF)
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
+                                       outro=outro)
+    assert result != (True, True)
+    assert player.stop_calls == 0 and not getattr(player, 'ended_naturally', False)
+    assert not outro.confirmed and outro.prepared is None
+    assert outro.closed
+
+
+def test_publish_to_now_playing_only_touches_the_context_of_that_video(load_streamswindow, monkeypatch):
+    sw = load_streamswindow().streamswindow
+
+    class Store:
+        def __init__(self, context):
+            self.context = context
+
+        def get_now_playing(self):
+            return self.context
+
+        def set_now_playing(self, context):
+            self.context = context
+
+    base = {'type': 'series', 'id': 'tt1', 'video_id': 'tt1:1:1', 'started_at': 'T'}
+    store = Store(dict(base))
+    monkeypatch.setattr(sw, 'get_store', lambda: store)
+    sw._publish_to_now_playing('series', 'tt1:1:1', {'outro_start_ms': 5})
+    assert store.context == dict(base, outro_start_ms=5)           # identity keys unchanged
+    for other in (dict(base, video_id='tt1:1:2'), dict(base, live=True), dict(base, type='movie')):
+        store.context = other
+        sw._publish_to_now_playing('series', 'tt1:1:1', {'outro_start_ms': 5})
+        assert 'outro_start_ms' not in store.context              # the next playback's context
+    store.context = None
+    sw._publish_to_now_playing('series', 'tt1:1:1', {'outro_countdown': True})
+    assert store.context is None
+
+
+def test_every_stage_of_the_credits_countdown_gets_the_players_stop_signal(load_streamswindow, monkeypatch):
+    """OutroBinge -> countdown, _binge_countdown -> RivuletCountdown.run and
+    _prepare_next_episode -> the silent fetch all get a live `should_stop`
+    that flips when the player stops (never None, never the spinner)."""
+    import sys
+
+    from lib import outrobinge
+    from lib.skipsegments import Segment
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    _outro_settings(ctx)
+    meta = {'id': 'tt0903747', 'videos': [
+        {'id': 'tt0903747:1:1', 'season': 1, 'episode': 1}, {'id': 'tt0903747:1:2', 'season': 1, 'episode': 2}]}
+    binge = sw._new_outro_binge('series', meta, 'tt0903747', 'tt0903747:1:1', None)
+    playing = {'on': True}
+    seen = {}
+
+    def quiet_fetch(stype, sid, _meta, should_stop):
+        seen['fetch'] = should_stop
+        return [({}, {'url': 'https://a.example/a.mp4'})]
+
+    monkeypatch.setattr(sw, '_fetch_stream_pairs_quietly', quiet_fetch)
+    monkeypatch.setattr(sw, '_fetch_stream_pairs', lambda *a, **k: pytest.fail('the spinner fetch over the video'))
+    monkeypatch.setattr(sw, '_sort_pairs', lambda pairs: pairs)
+    monkeypatch.setattr(sw, '_read_stream_filters', lambda: {})
+    monkeypatch.setattr(sw.streaminfo, 'filter_streams', lambda pairs, **kw: pairs)
+    monkeypatch.setattr(sw, 'pick_binge_stream', lambda pairs, group: pairs[0])
+
+    class Countdown:
+        def run(self, heading, message, seconds, monitor=None, should_stop=None):
+            seen['run'] = should_stop
+            return True
+
+    monkeypatch.setattr(sys.modules['lib.ui.dialogs'], 'RivuletCountdown', Countdown)
+    pending = []
+    binge._spawn = pending.append
+    binge._lookup = lambda *a: {'outro': Segment('outro', 2500000, 2680000, 'skipdb', 'exact')}
+
+    def tick(position):
+        return binge.tick(position, 2700, still_playing=lambda: playing['on'])
+
+    tick(100)
+    pending.pop()()
+    tick(101)
+    pending.pop()()
+    tick(102)
+    assert tick(2500) == outrobinge.HANDOFF
+    for stage in ('fetch', 'run'):
+        assert callable(seen[stage]), stage
+    assert seen['run']() is False                  # still playing ...
+    playing['on'] = False
+    assert seen['run']() is True                   # ... the stop reaches the dialog
+    binge.close()
+    assert seen['fetch']() is True                 # ... and the prefetch
+
+
+class _OutcomeOutro(_FakeOutro):
+    """Reports how a countdown that was shown ended, without a hand-off."""
+
+    def __init__(self, outcome, prepared=('pairs', {}, {})):
+        super().__init__(None)
+        self.confirmed = False
+        self.outcome = outcome
+        self.prepared = prepared
+
+
+@pytest.mark.parametrize('outcome,ended,expected,confirmed,keeps', [
+    ('interrupted', True, (True, True), True, True),      # the file ended under the countdown: play on once
+    ('interrupted', False, (True, False), False, False),  # the viewer stopped: no next episode
+    ('declined', True, (True, False), False, True),       # Back, then the end: not now, no second countdown
+])
+def test_a_countdown_cut_short_is_honoured_once_the_player_closed(
+        load_streamswindow, outcome, ended, expected, confirmed, keeps):
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([100.0, 2699.0, 2699.0, 2699.0, 2699.0])
+    player.ended_naturally = ended
+    outro = _OutcomeOutro(outcome)
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
+                                       outro=outro)
+    assert result == expected
+    assert outro.confirmed is confirmed and (outro.prepared is not None) is keeps

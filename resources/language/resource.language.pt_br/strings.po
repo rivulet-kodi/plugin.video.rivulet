@@ -1643,3 +1643,71 @@ msgstr "Mostra apenas fontes cujo nome indica FEL. Se não houver nenhuma, todas
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "Fontes Dolby Vision FEL/P7 ocultas pelo limite de tamanho: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "Pular abertura"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "Pular recapitulação"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "Pular créditos"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "Ir para a cena pós-créditos"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "Abertura pulada"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "Recapitulação pulada"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "Aberturas, recapitulações e créditos"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "Mostrar botões de pular"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "Pular aberturas e recapitulações automaticamente"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "Usar os créditos para o próximo episódio e o status de assistido"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Mostra um botão “Pular abertura”, “Pular recapitulação” ou “Pular créditos” enquanto eles passam. Os tempos vêm dos bancos de dados comunitários SkipDB e IntroDB. Para consultá-los, o id do IMDb do título e, em um episódio, a temporada e o número do episódio são enviados a ambos (a duração do vídeo só ao SkipDB)."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "Pula sozinho as aberturas e recapitulações na primeira vez que começam, com um aviso breve. Os créditos nunca são pulados automaticamente."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "Inicia a contagem regressiva do próximo episódio quando os créditos começam, em vez de no fim do arquivo, e conta o episódio como concluído a partir daí. Sem créditos conhecidos, nada muda."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "Contém dados do SkipDB (skipdb.tv) e do IntroDB (introdb.app), disponíveis sob a ODbL."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "Sobre os dados de pular"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "De onde vêm os tempos de abertura, recapitulação e créditos."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "O Rivulet apenas lê esses bancos de dados. Não envia nada e não guarda cópia deles."

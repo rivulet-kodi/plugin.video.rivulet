@@ -366,10 +366,13 @@ class _CountdownWindow(xbmcgui.WindowXMLDialog):
 
     def onAction(self, action):
         # Deliberately NOT gated by `uicommon.input_suppressed()`, unlike
-        # `_TransientDialog`: the countdown is a phase-3 screen (it runs
-        # after an episode ended and the player is gone) and must always
-        # take Back/OK. It also never exists during phase 2, so there is
-        # no stale player-era input for it to swallow.
+        # `_TransientDialog`: the countdown must always take Back/OK. It
+        # normally runs in phase 3, after an episode ended and the player is
+        # gone; the one phase-2 use is the credits countdown
+        # (`lib.outrobinge`), opened on purpose over the playing video,
+        # where it is the only screen that owns the input and so is the one
+        # to answer it. No stale player-era input is left for it to swallow
+        # either way: it is created after the handoff's queue was drained.
         action_id = action.getId()
         if action_id in BACK_ACTIONS:
             self._canceled = True
@@ -396,7 +399,7 @@ class RivuletCountdown:
         self._window = None
         self._panel = None
 
-    def run(self, heading, message, seconds, monitor=None):
+    def run(self, heading, message, seconds, monitor=None, should_stop=None):
         """Ticks `seconds` down to 0, one second at a time, setting
         `heading`/`message` and a `remaining` Mono26 readout
         (`'<N> s'`) each tick. Returns True once the countdown runs out
@@ -413,7 +416,11 @@ class RivuletCountdown:
         form exists because the design's own copy embeds the countdown
         in the sentence ("Playing <title> in 8 s"), which no static
         string can express - and keeping the formatting in the caller
-        keeps this module free of any particular strings.po id."""
+        keeps this module free of any particular strings.po id.
+
+        `should_stop` (optional callable, polled every tick) ends the run
+        with None, like Back: for a countdown over a playing video the
+        viewer may stop meanwhile."""
         monitor = monitor or xbmc.Monitor()
         formatter = message if callable(message) else (lambda remaining: message)
         self._window = open_window(_CountdownWindow, 'DarkCountdownDialog.xml')
@@ -422,7 +429,7 @@ class RivuletCountdown:
         self._panel.label(COUNTDOWN_HEADING, heading)
         try:
             for remaining in range(seconds, 0, -1):
-                if self._window.iscanceled():
+                if self._window.iscanceled() or (should_stop is not None and should_stop()):
                     return None
                 if self._window.isskipped():
                     return True
@@ -437,7 +444,9 @@ class RivuletCountdown:
             # which the loop ends without another top-of-loop check: a Back
             # pressed in the last second must still cancel the autoplay.
             # (A skip needs no check - running out also returns True.)
-            return None if self._window.iscanceled() else True
+            if self._window.iscanceled() or (should_stop is not None and should_stop()):
+                return None
+            return True
         finally:
             self.close()
 

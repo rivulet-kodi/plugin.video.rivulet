@@ -85,6 +85,8 @@ def _fresh_process_state():
       Home test would re-read its library on return.
     * `lib.stremio.addoncatalogs._catalog_cache`: whichever test first
       fetched a URL would decide every later test's hit or miss.
+    * `lib.stremio.skipproviders._cache`: a lookup one test answered must
+      not satisfy another's for the same episode without a request.
     * `lib.ui.previews`: one test's coverflow must not hand another test's
       `open_detail` a fallback it never set up.
     * `lib.ui.posterwarm`'s warmer (`_seen`, `_queue`, `_running`,
@@ -100,13 +102,14 @@ def _fresh_process_state():
     copies that stay in `sys.modules`."""
 
     def _clear():
-        from lib.stremio import addoncatalogs
+        from lib.stremio import addoncatalogs, skipproviders
         from lib.ui import libraryaction, previews, watchmarks
 
         previews.forget_all()
         watchmarks.reset()
         libraryaction.clear_library_writes()
         addoncatalogs._catalog_cache.clear()
+        skipproviders._cache.clear()
         home = sys.modules.get('lib.ui.home')
         if home is not None:
             home._library_dirty = False

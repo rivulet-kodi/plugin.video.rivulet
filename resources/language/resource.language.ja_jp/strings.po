@@ -1643,3 +1643,71 @@ msgstr "名前にFELと記載されたソースのみ表示します。該当が
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "サイズ制限で非表示のDolby Vision FEL/P7ソース: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "イントロをスキップ"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "あらすじをスキップ"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "エンドクレジットをスキップ"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "クレジット後のシーンへ移動"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "イントロをスキップしました"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "あらすじをスキップしました"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "イントロ、あらすじ、クレジット"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "スキップボタンを表示"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "イントロとあらすじを自動でスキップ"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "次のエピソードと視聴済みの判定にクレジットを使う"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "イントロ、あらすじ、クレジットの再生中に「イントロをスキップ」「あらすじをスキップ」「クレジットをスキップ」ボタンを表示します。時間はコミュニティデータベースの SkipDB と IntroDB から取得します。照会のため、作品の IMDb ID と、エピソードの場合はシーズン番号とエピソード番号を両方に送信します（動画の長さは SkipDB のみ）。"
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "イントロとあらすじが最初に始まったときに、短い通知とともに自動でスキップします。クレジットは自動ではスキップされません。"
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "次のエピソードのカウントダウンをファイルの終わりではなくクレジットの開始時に始め、その時点からエピソードを視聴済みとみなします。クレジットが不明な場合は何も変わりません。"
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "SkipDB (skipdb.tv) と IntroDB (introdb.app) のデータを含みます。ODbL ライセンスで提供されています。"
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "スキップデータについて"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "イントロ、あらすじ、クレジットの時間の出典です。"
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet はこれらのデータベースを読み取るだけです。何も送信せず、コピーも保持しません。"

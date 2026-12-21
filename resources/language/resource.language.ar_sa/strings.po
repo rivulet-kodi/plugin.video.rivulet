@@ -1643,3 +1643,71 @@ msgstr "يُظهر المصادر التي يذكر اسمها FEL فقط. إن 
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "مصادر Dolby Vision FEL/P7 المخفية بسبب حد الحجم: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "تخطي المقدمة"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "تخطي الملخص"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "تخطي الشارة الختامية"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "الانتقال إلى مشهد ما بعد الشارة"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "تم تخطي المقدمة"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "تم تخطي الملخص"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "المقدمات والملخصات والشارات"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "إظهار أزرار التخطي"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "تخطي المقدمات والملخصات تلقائيًا"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "استخدام الشارة الختامية للحلقة التالية وحالة المشاهدة"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "يعرض زر «تخطي المقدمة» أو «تخطي الملخص» أو «تخطي الشارة الختامية» أثناء عرضها. تأتي الأوقات من قاعدتي بيانات مجتمعيتين هما SkipDB وIntroDB. وللبحث عنها يُرسل إلى كلتيهما معرّف IMDb للعمل ورقم الموسم والحلقة إن كانت حلقة (أما مدة الفيديو فتُرسل إلى SkipDB فقط)."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "يتخطى المقدمات والملخصات تلقائيًا عند بدايتها لأول مرة مع إشعار قصير. لا يتم تخطي الشارة الختامية تلقائيًا أبدًا."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "يبدأ العد التنازلي للحلقة التالية عند بدء الشارة الختامية بدل نهاية الملف، ويعدّ الحلقة مكتملة من هناك. وإذا لم تكن الشارة معروفة فلا يتغير شيء."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "يحتوي على بيانات من SkipDB (skipdb.tv) وIntroDB (introdb.app) المتاحة بموجب ترخيص ODbL."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "حول بيانات التخطي"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "مصدر أوقات المقدمة والملخص والشارة الختامية."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "يقرأ Rivulet قواعد البيانات هذه فقط. لا يرسل شيئًا ولا يحتفظ بنسخة منها."

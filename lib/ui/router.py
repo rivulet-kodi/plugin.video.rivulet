@@ -85,6 +85,7 @@ def run():
         'pair_key': lambda p: _pair_key(p.get('setting')),
         'refresh_cache': lambda p: _refresh_cache(),
         'home_lists': lambda p: _home_lists(),
+        'skip_segments_about': lambda p: _skip_segments_about(),
     }
 
     # Any action not in this dict - unrecognized, or a favourite/.strm URL
@@ -106,6 +107,16 @@ def _refresh_cache():
     data (`lib.ui.cacherefresh`)."""
     from lib.ui.cacherefresh import refresh_from_settings
     refresh_from_settings()
+
+
+def _skip_segments_about():
+    """Action 'skip_segments_about': Settings > Playback > About the skip
+    data. The attribution the ODbL asks for, and what is (not) sent."""
+    import xbmcgui
+
+    from lib.ui.compat import L
+
+    xbmcgui.Dialog().ok(L(30695), '%s[CR][CR]%s' % (L(30694), L(30697)))
 
 
 def _pair_key(setting=None):

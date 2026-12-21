@@ -68,6 +68,14 @@ still only ever returns False. The picker reopens for the LAST episode the
 chain auto-played (with that episode's sources), not the one it started
 from.
 
+When a crowd-sourced credits start is known for the episode
+(`lib.skipsegments`; the 'skip_segments_outro' setting), the same
+countdown opens over the still-playing video at that point instead
+(`lib.outrobinge.OutroBinge`, ticked by `_wait_for_playback_end()`), and
+letting it run out stops the player and continues exactly as a natural end
+would, without a second countdown. Backing out of it, or no known/fitting
+credits, leaves the end-of-file behaviour above untouched.
+
 The header carries the same clickable Genres / Cast / Directors /
 Writers chips as the series page (`lib.ui.creditsrow`, control
 `CREDITS`), built from `meta`'s links - this is the only place a movie,
@@ -101,6 +109,7 @@ import threading
 
 import xbmcgui
 
+from lib import outrobinge, skipsegments
 from lib.stremio import streaminfo
 from lib.ui.binge import next_video, pick_binge_stream
 from lib.ui.creditsrow import CREDITS, fill_credits, open_credit
@@ -1044,7 +1053,18 @@ def _remember_resume(watcher):
     return remember
 
 
-def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_START_TIMEOUT_SECONDS, tick=0.5):
+def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_START_TIMEOUT_SECONDS, tick=0.5,
+                           outro=None):
+    """`_wait_for_playback_end_loop()`, then whatever `outro` still runs in
+    the background (its silent prefetch) is told the playback is over."""
+    try:
+        return _wait_for_playback_end_loop(player, monitor, start_timeout, tick, outro)
+    finally:
+        if outro is not None:
+            outro.close()
+
+
+def _wait_for_playback_end_loop(player, monitor, start_timeout, tick, outro):
     """Block until playback `open_streams()` just started has both begun
     and ended, so it can safely reopen the streams picker underneath
     Kodi's player instead of unwinding the whole custom-window stack.
@@ -1099,6 +1119,17 @@ def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_ST
     False)` - this helper must never raise into
     `StreamsWindow.onClick()`'s caller.
 
+    `outro` is an optional `lib.outrobinge.OutroBinge`, ticked with every
+    playback sample: once the credits start it opens the next-episode
+    countdown over the video, and when the viewer lets it run out this wait
+    stops the player itself and reports `(True, True)` - an end like any
+    other, as far as the caller's binge-watching is concerned - instead of
+    waiting for the file to finish. Backing out of that countdown changes
+    nothing here while the video plays on; once it ends the picker reopens
+    instead of a second countdown. A file that ends while the countdown
+    still runs counts as the countdown's confirmation (`outro.confirmed`,
+    so the caller plays on without asking again); a user stop never does.
+
     `player`/`monitor` are injectable (unit tests pass tiny fakes);
     an injected `player` is asked for its own `ended_naturally`
     attribute (`getattr(player, 'ended_naturally', False)`) once it
@@ -1140,8 +1171,21 @@ def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_ST
             return True, False
 
         last_clock = None
+        handed_off = False
         while player.isPlaying():
-            last_clock = _sample_playback_clock(player) or last_clock
+            sample = _sample_playback_clock(player)
+            last_clock = sample or last_clock
+            if outro is not None and sample is not None and not handed_off:
+                verdict = outro.tick(*sample, still_playing=player.isPlaying)
+                if verdict == outrobinge.ABORT:
+                    return False, False
+                if verdict == outrobinge.HANDOFF:
+                    # A stop pressed while the countdown ran is a stop: only a
+                    # player that still plays is stopped for the next episode.
+                    handed_off = player.isPlaying() and _stop_for_next_episode(player, outro)
+                    if not handed_off:
+                        outro.confirmed = False
+                        outro.prepared = None
             if monitor.waitForAbort(tick):
                 return False, False
             if take_ui_show_request():
@@ -1149,6 +1193,21 @@ def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_ST
                 return True, False
         if not _await_player_closed(player, monitor, tick):
             return False, False
+        if outro is not None and not handed_off and outro.outcome is not None:
+            ended = getattr(player, 'ended_naturally', False)
+            if outro.outcome == outrobinge.INTERRUPTED and ended:
+                # The file ended while the credits countdown ran: that is its
+                # outcome (play on), not a reason to ask a second time.
+                outro.confirmed = True
+            elif outro.outcome == outrobinge.INTERRUPTED:
+                outro.prepared = None           # the viewer stopped: nothing plays next
+            elif ended:
+                return True, False              # Back on the countdown: not now, as declined
+        if handed_off:
+            # Stopped by the countdown the viewer confirmed, which is a
+            # finished episode: not a user stop, and not a stall.
+            player.ended_naturally = True
+            return True, True
         ended_naturally = getattr(player, 'ended_naturally', False)
         # A sample below the resume point predates the resume seek (made
         # asynchronously after AV starts): the viewer was asking for the point.
@@ -1163,6 +1222,24 @@ def _wait_for_playback_end(player=None, monitor=None, start_timeout=_PLAYBACK_ST
     except Exception as exc:  # noqa: BLE001 - a wait hiccup must never crash onClick()
         log('streamswindow: wait-for-playback-end failed: %r (treating as stop)' % (exc,), xbmc.LOGWARNING)
         return False, False
+
+
+def _stop_for_next_episode(player, outro):
+    """Stop `player` because the credits countdown ran out. False (and the
+    countdown forgotten, so the usual one runs after the natural end) when
+    the stop could not be issued."""
+    import xbmc
+
+    from lib.ui.compat import log
+
+    try:
+        player.stop()
+    except Exception as exc:  # noqa: BLE001 - keep playing; the end-of-file countdown still applies
+        log('streamswindow: stopping at the credits failed: %r' % (exc,), xbmc.LOGWARNING)
+        outro.confirmed = False
+        outro.prepared = None
+        return False
+    return True
 
 
 def _sample_playback_clock(player):
@@ -1845,7 +1922,7 @@ def _binge_item_meta(show_name, video, art, poster, meta):
     return item_meta
 
 
-def _binge_countdown(label, seconds):
+def _binge_countdown(label, seconds, should_stop=None):
     """Thin wrapper around `RivuletCountdown().run()` - the documented
     seam `_try_binge_watch()` calls and the tests pin, kept even though
     it is now a one-liner. Mirrors `_wait_for_playback_end()`'s own
@@ -1858,7 +1935,10 @@ def _binge_countdown(label, seconds):
     back to reopening the picker - a deliberate "not now", not a Back
     action), or False on a `monitor.waitForAbort()` abort (Kodi
     shutting down - the caller must return False immediately, reopening
-    nothing, same as every other abort check in this module)."""
+    nothing, same as every other abort check in this module).
+
+    `should_stop` (optional, polled every tick) ends the countdown with None:
+    the credits countdown runs over a video the viewer may stop meanwhile."""
     import xbmc
 
     from lib.ui.compat import L
@@ -1872,10 +1952,103 @@ def _binge_countdown(label, seconds):
         lambda remaining: L(_BINGE_DIALOG_MESSAGE_STRING_ID) % (label, remaining),
         seconds,
         monitor=xbmc.Monitor(),
+        should_stop=should_stop,
     )
 
 
-def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
+def _fetch_stream_pairs_quietly(stype, sid, meta, should_stop):
+    """`_fetch_stream_pairs()` without the spinner, for a fetch that runs
+    while a video plays (`lib.outrobinge`): None when `should_stop()` fired
+    before every addon had answered, else the pairs. Failing addons are
+    simply absent, as in the spinner variant."""
+    addons = _stream_targets(stype, sid, meta)
+    pairs = []
+    if not addons:
+        return pairs
+    results = _start_stream_fetch_workers(stype, sid, addons)
+    consume_next = _StreamAnswerConsumer(results, len(addons), pairs, [])
+    while consume_next(should_stop) is not None:
+        pass
+    return None if should_stop() else pairs
+
+
+def _prepare_next_episode(stype, candidate, meta, binge_group, should_stop=None):
+    """`(pairs, picked_info, picked_stream)` to auto-play `candidate`, or
+    None when nothing playable is left: the streams of every addon, sorted,
+    narrowed by the same filters the picker applies to what it shows (an
+    auto-play must not pick what the user hid: an uncached torrent under
+    "cached only", a CAM release, an oversized remux), then the stream the
+    previous episode's `binge_group` points at. `pairs` stays the whole
+    sorted list: it is what the picker reopens with for this episode.
+
+    With `should_stop` the fetch is silent and abandoned (None) as soon as it
+    fires; without, it runs under the usual spinner."""
+    if should_stop is None:
+        pairs = _fetch_stream_pairs(stype, candidate.get('id'), meta)
+    else:
+        pairs = _fetch_stream_pairs_quietly(stype, candidate.get('id'), meta, should_stop)
+    if not pairs:
+        return None
+    pairs = _sort_pairs(pairs)
+    playable_pairs = streaminfo.filter_streams(pairs, **_read_stream_filters())
+    if not playable_pairs:
+        return None
+    picked_info, picked_stream = pick_binge_stream(playable_pairs, binge_group)
+    return pairs, picked_info, picked_stream
+
+
+#: resources/settings.xml keys of skip segments read here.
+_SKIP_ENABLE_SETTING = 'skip_segments_enable'
+_SKIP_OUTRO_SETTING = 'skip_segments_outro'
+
+
+def _new_outro_binge(stype, meta, sid, video_id, binge_group):
+    """The `OutroBinge` that starts the next-episode countdown at the
+    credits of the episode now playing, or None when binge-watching would
+    not apply anyway or the episode cannot be looked up (not a series, an
+    id that is not IMDb's, no next episode, a setting off)."""
+    if stype != 'series' or video_id is None or not meta:
+        return None
+    from lib.ui.compat import log, setting_bool, setting_int
+
+    if not (setting_bool(_BINGE_ENABLE_SETTING, True) and setting_bool(_SKIP_ENABLE_SETTING, True)
+            and setting_bool(_SKIP_OUTRO_SETTING, True)):
+        return None
+    identity = skipsegments.identity_from_context(
+        {'type': stype, 'id': meta.get('id') or sid, 'video_id': video_id})
+    candidate = next_video(meta, video_id)
+    if identity is None or candidate is None:
+        return None
+    return outrobinge.OutroBinge(
+        identity, candidate,
+        setting_int(_BINGE_COUNTDOWN_SETTING, _BINGE_COUNTDOWN_DEFAULT_SECONDS,
+                    minimum=_BINGE_COUNTDOWN_MIN_SECONDS),
+        lambda cand, should_stop: _prepare_next_episode(stype, cand, meta, binge_group, should_stop),
+        _binge_countdown, _binge_label(candidate),
+        lambda fields: _publish_to_now_playing(stype, video_id, fields),
+        log=lambda message: log('streamswindow: %s' % message),
+    )
+
+
+def _publish_to_now_playing(stype, video_id, fields):
+    """Merge `fields` into the now-playing context, only while it still is
+    the one of `video_id` (the service reads the credits start and the
+    countdown promise from it; a context the next playback replaced is
+    left alone). Best effort."""
+    from lib.ui.compat import log
+
+    try:
+        store = get_store()
+        context = store.get_now_playing()
+        if not context or context.get('live') or context.get('type') != stype \
+                or context.get('video_id') != video_id:
+            return
+        store.set_now_playing(dict(context, **fields))
+    except Exception as exc:  # noqa: BLE001 - publishing is a convenience
+        log('streamswindow: publishing %s failed: %r' % (sorted(fields), exc))
+
+
+def _try_binge_watch(stype, meta, poster, art, video_id, played_info, outro=None):
     """After an episode has played through to its NATURAL end (the caller
     only reaches here when `_wait_for_playback_end()` reported
     `ended_naturally`; a user stop never gets this far), try
@@ -1899,7 +2072,12 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
     Returns `False` the moment a `monitor.waitForAbort()` fires anywhere
     in the chain (Kodi shutting down) - the caller must return False
     immediately instead, reopening nothing, same as every other abort
-    check in this module."""
+    check in this module.
+
+    `outro` is the `OutroBinge` of the episode the caller just waited out:
+    when its countdown already ran and was confirmed at the credits (the
+    wait stopped the player for it), its prepared streams are played at once
+    and no second countdown is shown for that episode."""
     if stype != 'series' or video_id is None or not meta:
         return None
 
@@ -1925,27 +2103,22 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
             if candidate is None:
                 return last_played
 
-            next_pairs = _fetch_stream_pairs(stype, candidate.get('id'), meta)
-            if not next_pairs:
-                return last_played
-            next_pairs = _sort_pairs(next_pairs)
-            # The same filters the picker applies to what it shows: an
-            # auto-play must not pick what the user hid (an uncached torrent
-            # under "cached only", a CAM release, an oversized remux). With
-            # nothing left the chain stops and the picker opens, whose
-            # "hidden" status line says why.
-            # `next_pairs` stays the whole sorted list: it is what the picker
-            # reopens with for this episode.
-            playable_pairs = streaminfo.filter_streams(next_pairs, **_read_stream_filters())
-            if not playable_pairs:
-                return last_played
-            picked_info, picked_stream = pick_binge_stream(playable_pairs, binge_group)
+            if outro is not None and outro.confirmed and outro.candidate.get('id') == candidate.get('id'):
+                # The countdown already ran, at the credits.
+                next_pairs, picked_info, picked_stream = outro.prepared
+            else:
+                # With nothing playable the chain stops and the picker opens,
+                # whose "hidden" status line says why.
+                prepared = _prepare_next_episode(stype, candidate, meta, binge_group)
+                if prepared is None:
+                    return last_played
+                next_pairs, picked_info, picked_stream = prepared
 
-            countdown = _binge_countdown(_binge_label(candidate), countdown_seconds)
-            if countdown is None:
-                return last_played
-            if countdown is False:
-                return False
+                countdown = _binge_countdown(_binge_label(candidate), countdown_seconds)
+                if countdown is None:
+                    return last_played
+                if countdown is False:
+                    return False
 
             item_meta = _binge_item_meta(show_name, candidate, art, poster, meta)
             watcher = new_playback_end_watcher()
@@ -1958,7 +2131,8 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
             last_played = (candidate, next_pairs)
             log('streamswindow: binge-watching auto-played %r' % candidate.get('id'), xbmc.LOGINFO)
 
-            proceed, ended_naturally = _wait_for_playback_end(player=watcher)
+            outro = _new_outro_binge(stype, meta, None, candidate.get('id'), picked_info.get('binge_group'))
+            proceed, ended_naturally = _wait_for_playback_end(player=watcher, outro=outro)
             if not proceed:
                 end_player_phase()
                 return False
@@ -2315,7 +2489,9 @@ def open_streams(stype, sid, poster=None, heading='', art=None, meta=None, video
         # that still ignore input, phase `player` - anything queued while
         # the player owned the screen. Only then does the phase end and a
         # window open, so nothing opens behind a frozen GUI thread.
-        proceed, ended_naturally = _wait_for_playback_end(player=win.end_watcher)
+        played_info = win.played_pair[0] if win.played_pair else None
+        outro = _new_outro_binge(stype, meta, sid, video_id, (played_info or {}).get('binge_group'))
+        proceed, ended_naturally = _wait_for_playback_end(player=win.end_watcher, outro=outro)
         if not proceed:
             end_player_phase()
             return False
@@ -2348,8 +2524,7 @@ def open_streams(stype, sid, poster=None, heading='', art=None, meta=None, video
         # sources, which the picker reopens for - not the episode the chain
         # started from.
         if ended_naturally:
-            played_info = win.played_pair[0] if win.played_pair else None
-            binged = _try_binge_watch(stype, meta, poster, art, video_id, played_info)
+            binged = _try_binge_watch(stype, meta, poster, art, video_id, played_info, outro)
             if binged is False:
                 return False
             if binged:

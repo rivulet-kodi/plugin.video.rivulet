@@ -259,6 +259,37 @@
                     <control type="button" format="action"/>
                 </setting>
             </group>
+            <group id="5" label="30687">
+                <setting id="skip_segments_enable" type="boolean" label="30688" help="30691">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="skip_segments_auto" type="boolean" label="30689" help="30692">
+                    <level>0</level>
+                    <default>false</default>
+                    <dependencies>
+                        <dependency type="enable" setting="skip_segments_enable">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="skip_segments_outro" type="boolean" label="30690" help="30693">
+                    <level>0</level>
+                    <default>true</default>
+                    <dependencies>
+                        <dependency type="enable" setting="skip_segments_enable">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+            </group>
+            <!-- The group label IS the attribution line the ODbL asks for; the action below opens the longer text. -->
+            <group id="6" label="30694">
+                <setting id="skip_segments_about" type="action" label="30695" help="30696">
+                    <level>0</level>
+                    <data>RunPlugin(plugin://plugin.video.rivulet/?action=skip_segments_about)</data>
+                    <control type="button" format="action"/>
+                </setting>
+            </group>
         </category>
         <category id="account" label="30105">
             <group id="1">

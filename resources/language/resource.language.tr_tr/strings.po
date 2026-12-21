@@ -1643,3 +1643,71 @@ msgstr "Yalnızca adında FEL yazan kaynakları gösterir. Hiç yoksa tüm kayna
 msgctxt "#30680"
 msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
 msgstr "Boyut sınırıyla gizlenen Dolby Vision FEL/P7 kaynakları: %d"
+
+msgctxt "#30681"
+msgid "Skip intro"
+msgstr "Girişi atla"
+
+msgctxt "#30682"
+msgid "Skip recap"
+msgstr "Önceki bölüm özetini atla"
+
+msgctxt "#30683"
+msgid "Skip credits"
+msgstr "Jeneriği atla"
+
+msgctxt "#30684"
+msgid "Skip to post-credits scene"
+msgstr "Jenerik sonrası sahneye geç"
+
+msgctxt "#30685"
+msgid "Skipped intro"
+msgstr "Giriş atlandı"
+
+msgctxt "#30686"
+msgid "Skipped recap"
+msgstr "Özet atlandı"
+
+msgctxt "#30687"
+msgid "Intros, recaps and credits"
+msgstr "Girişler, özetler ve jenerikler"
+
+msgctxt "#30688"
+msgid "Show skip buttons"
+msgstr "Atla düğmelerini göster"
+
+msgctxt "#30689"
+msgid "Skip intros and recaps automatically"
+msgstr "Girişleri ve özetleri otomatik atla"
+
+msgctxt "#30690"
+msgid "Use credits for next episode and watched status"
+msgstr "Jeneriği sonraki bölüm ve izlendi durumu için kullan"
+
+msgctxt "#30691"
+msgid "Shows a \"Skip intro\", \"Skip recap\" or \"Skip credits\" button while one plays. Times come from the community databases SkipDB and IntroDB. To look them up, the title's IMDb id and, for an episode, its season and episode number are sent to both (the video's duration only to SkipDB)."
+msgstr "Bunlar oynarken “Girişi atla”, “Özeti atla” veya “Jeneriği atla” düğmesi gösterir. Süreler SkipDB ve IntroDB topluluk veritabanlarından gelir. Sorgulamak için her ikisine de yapımın IMDb kimliği ve bölümse sezon ile bölüm numarası gönderilir (video süresi yalnızca SkipDB’ye)."
+
+msgctxt "#30692"
+msgid "Skips intros and recaps on its own the first time they start, with a short notice. Credits are never skipped automatically."
+msgstr "Girişleri ve özetleri ilk başladıklarında kısa bir bildirimle kendiliğinden atlar. Jenerik hiçbir zaman otomatik atlanmaz."
+
+msgctxt "#30693"
+msgid "Starts the next-episode countdown when the credits start instead of when the file ends, and counts an episode as finished from there. Without known credits nothing changes."
+msgstr "Sonraki bölüm geri sayımını dosya sonunda değil jenerik başladığında başlatır ve bölümü o andan itibaren bitmiş sayar. Jenerik bilinmiyorsa hiçbir şey değişmez."
+
+msgctxt "#30694"
+msgid "Contains data from SkipDB (skipdb.tv) and IntroDB (introdb.app), available under the ODbL."
+msgstr "SkipDB (skipdb.tv) ve IntroDB (introdb.app) verilerini içerir; ODbL kapsamında kullanılabilir."
+
+msgctxt "#30695"
+msgid "About the skip data"
+msgstr "Atlama verileri hakkında"
+
+msgctxt "#30696"
+msgid "Where the intro, recap and credits times come from."
+msgstr "Giriş, özet ve jenerik sürelerinin kaynağı."
+
+msgctxt "#30697"
+msgid "Rivulet only reads these databases. It never submits anything and keeps no copy of them."
+msgstr "Rivulet bu veritabanlarını yalnızca okur. Hiçbir şey göndermez ve kopyasını tutmaz."

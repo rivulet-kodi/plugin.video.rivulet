@@ -940,6 +940,27 @@ def test_fetch_stream_pairs_aggregates_every_addon_and_logs_a_single_warning_on_
     assert warnings == ['[plugin.video.rivulet] streamswindow: 1 addon(s) failed: Failing (AddonError)']
 
 
+
+def test_quiet_fetch_returns_the_pairs_without_a_spinner_and_none_once_stopped(load_streamswindow, monkeypatch):
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    transport = 'https://ok.example/manifest.json'
+    addon = {'transportUrl': transport, 'manifest': {'name': 'Working', 'resources': ['stream'], 'types': ['movie']}}
+    stream = {'url': 'https://a.example/a.mp4'}
+    _wire_data_layer(sw, _FakeStore(addons=[addon]), _FakeAddonClient({transport: [stream]}))
+    monkeypatch.setattr(sw, 'busy_dialog', lambda *a, **k: pytest.fail('a spinner over the video'), raising=False)
+
+    pairs = sw._fetch_stream_pairs_quietly('movie', 'tt1', None, lambda: False)
+    assert [s for _info, s in pairs] == [stream]
+    assert sw._fetch_stream_pairs_quietly('movie', 'tt1', None, lambda: True) is None
+
+
+def test_quiet_fetch_without_any_addon_is_empty(load_streamswindow):
+    sw = load_streamswindow().streamswindow
+    _wire_data_layer(sw, _FakeStore(addons=[]), _FakeAddonClient({}))
+    assert sw._fetch_stream_pairs_quietly('movie', 'tt1', None, lambda: False) == []
+
+
 # ---------------------------------------------------------------------------
 # _start_stream_fetch_workers() - the bounded raw-daemon-thread fan-out
 # both _fetch_stream_pairs() and open_streams() feed from. Regression
