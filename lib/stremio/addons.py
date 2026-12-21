@@ -227,6 +227,7 @@ def _is_local_host(hostname):
     for its pure helpers (`addon_supports`, `iter_catalogs`), while this
     function is only reached when validating a plaintext-`http` URL."""
     import ipaddress
+    import re
     import socket
 
     hostname = hostname[:-1] if hostname.endswith('.') else hostname
@@ -239,8 +240,10 @@ def _is_local_host(hostname):
         # `0x7f.1`, `0177.0.0.1`) are not canonical literals; judge the
         # address they resolve to. A numeric-looking host the resolver
         # rejects is refused as "local" rather than treated as public.
-        if hostname and all(c in '0123456789abcdefx.' for c in hostname) and (
-            hostname[0].isdigit()
+        # Every label must itself be numeric (decimal, `0x` hex or `0` octal):
+        # a DNS name such as `3.de` merely looks like one.
+        if hostname and all(
+            re.fullmatch(r'[0-9]+|0x[0-9a-f]*', label) for label in hostname.split('.')
         ):
             try:
                 addr = ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(hostname)))
