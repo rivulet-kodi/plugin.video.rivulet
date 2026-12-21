@@ -1623,3 +1623,23 @@ msgstr "La reproducción se detuvo en %s, cargando de nuevo"
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "Este perfil no puede cambiar los complementos de la cuenta"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "Mi reproductor decodifica Dolby Vision FEL"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7, within each resolution, whatever their size. Turn on only if your player and display decode the FEL layer."
+msgstr "Coloca primero las fuentes Dolby Vision FEL y luego P7 dentro de cada resolución, sin importar el tamaño. Actívalo solo si tu reproductor y pantalla decodifican la capa FEL."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Solo fuentes Dolby Vision FEL"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "Muestra solo las fuentes cuyo nombre indica FEL. Si no hay ninguna, se muestran todas con un aviso."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "Fuentes Dolby Vision FEL/P7 ocultas por el límite de tamaño: %d"

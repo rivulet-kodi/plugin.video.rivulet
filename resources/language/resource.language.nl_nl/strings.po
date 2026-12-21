@@ -1623,3 +1623,23 @@ msgstr "Afspelen bleef hangen op %s, opnieuw bufferen"
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "Dit profiel kan de add-ons van het account niet wijzigen"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "Mijn speler decodeert Dolby Vision FEL"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7, within each resolution, whatever their size. Turn on only if your player and display decode the FEL layer."
+msgstr "Zet Dolby Vision FEL-bronnen binnen elke resolutie bovenaan, daarna P7, ongeacht de grootte. Alleen inschakelen als speler en scherm de FEL-laag decoderen."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Alleen Dolby Vision FEL-bronnen"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "Toont alleen bronnen waarvan de naam FEL vermeldt. Zijn er geen, dan worden alle bronnen getoond met een melding."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "Door de groottelimiet verborgen Dolby Vision FEL/P7-bronnen: %d"

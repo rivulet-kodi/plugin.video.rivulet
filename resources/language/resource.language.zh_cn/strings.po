@@ -1623,3 +1623,23 @@ msgstr "播放在 %s 处停滞，正在重新缓冲"
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "此用户档案无法更改账户附加组件"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "我的播放器可解码 Dolby Vision FEL"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7, within each resolution, whatever their size. Turn on only if your player and display decode the FEL layer."
+msgstr "在每个分辨率内,无论大小,优先显示 Dolby Vision FEL 片源,其次是 P7。仅当播放器和显示器能解码 FEL 层时才开启。"
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "仅显示 Dolby Vision FEL 片源"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "仅显示名称中标明 FEL 的片源。若没有,则显示全部片源并给出提示。"
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "因大小限制而隐藏的 Dolby Vision FEL/P7 片源:%d"

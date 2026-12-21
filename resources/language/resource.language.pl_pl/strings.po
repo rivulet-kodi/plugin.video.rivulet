@@ -1623,3 +1623,23 @@ msgstr "Odtwarzanie zatrzymało się na %s, ponowne buforowanie"
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "Ten profil nie może zmieniać dodatków konta"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "Mój odtwarzacz dekoduje Dolby Vision FEL"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7, within each resolution, whatever their size. Turn on only if your player and display decode the FEL layer."
+msgstr "Ustawia źródła Dolby Vision FEL na początku w obrębie każdej rozdzielczości, potem P7, niezależnie od rozmiaru. Włącz tylko, jeśli odtwarzacz i ekran dekodują warstwę FEL."
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Tylko źródła Dolby Vision FEL"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "Pokazuje tylko źródła, w których nazwie jest FEL. Gdy ich nie ma, wyświetlane są wszystkie źródła wraz z informacją."
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "Źródła Dolby Vision FEL/P7 ukryte przez limit rozmiaru: %d"

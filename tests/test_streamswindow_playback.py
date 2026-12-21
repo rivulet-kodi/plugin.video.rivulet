@@ -2277,3 +2277,22 @@ def test_binge_watch_reopens_the_picker_with_the_unfiltered_list_of_the_auto_pla
     sw.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1')
 
     assert details[1][3] == ['Show S01E02 CAM', 'Show S01E02 WEB-DL']  # the picker's own filter hides the CAM
+
+
+def test_binge_watch_with_fel_only_plays_the_fel_stream_and_stops_when_there_is_none(
+    load_streamswindow, monkeypatch,
+):
+    ctx = load_streamswindow()
+    plain = {'name': 'Show S01E02 2160p DV', 'behaviorHints': {}, 'url': 'https://a.example/plain.mp4'}
+    fel = {'name': 'Show S01E02 2160p Remux DV FEL', 'behaviorHints': {}, 'url': 'https://a.example/fel.mp4'}
+    ctx.env.addon.settings.update({'playback_dv_fel': 'true', 'playback_dv_fel_only': 'true'})
+    sw, _starts, played = _binge_filter_setup(ctx, monkeypatch, [plain, fel])
+
+    sw.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1')
+    assert played == [fel]
+
+    ctx2 = load_streamswindow()
+    ctx2.env.addon.settings.update({'playback_dv_fel': 'true', 'playback_dv_fel_only': 'true'})
+    sw2, starts2, played2 = _binge_filter_setup(ctx2, monkeypatch, [plain])
+    sw2.open_streams('series', 's1e1', meta=_TWO_EPISODE_SERIES_META, video_id='s1e1')
+    assert played2 == [] and starts2 == ['s1e1', 's1e1']

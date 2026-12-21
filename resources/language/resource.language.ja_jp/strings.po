@@ -1623,3 +1623,23 @@ msgstr "%s で再生が停止しました。再度バッファリングしてい
 msgctxt "#30675"
 msgid "This profile cannot change account addons"
 msgstr "このプロファイルはアカウントのアドオンを変更できません"
+
+msgctxt "#30676"
+msgid "My player decodes Dolby Vision FEL"
+msgstr "プレーヤーがDolby Vision FELをデコードできる"
+
+msgctxt "#30677"
+msgid "Ranks Dolby Vision FEL sources first, then P7, within each resolution, whatever their size. Turn on only if your player and display decode the FEL layer."
+msgstr "各解像度内で、サイズに関係なくDolby Vision FELのソースを最優先し、次にP7を並べます。プレーヤーとディスプレイがFELレイヤーをデコードできる場合のみ有効にしてください。"
+
+msgctxt "#30678"
+msgid "Only Dolby Vision FEL streams"
+msgstr "Dolby Vision FELのソースのみ"
+
+msgctxt "#30679"
+msgid "Shows only sources whose name says FEL. If there are none, all sources are shown with a notice."
+msgstr "名前にFELと記載されたソースのみ表示します。該当がない場合は、通知とともにすべてのソースを表示します。"
+
+msgctxt "#30680"
+msgid "Dolby Vision FEL/P7 sources hidden by the size limit: %d"
+msgstr "サイズ制限で非表示のDolby Vision FEL/P7ソース: %d"

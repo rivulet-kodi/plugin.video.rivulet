@@ -406,6 +406,7 @@ def test_read_stream_filters_maps_quality_setting_to_height_and_gb_to_bytes(load
         'max_size_bytes': 2 * 1024 ** 3,
         'exclude_cam': True,
         'cached_only': True,
+        'dv_fel_only': False,
     }
 
 
@@ -419,6 +420,7 @@ def test_read_stream_filters_defaults_to_no_filtering(load_streamswindow):
         'max_size_bytes': 0,
         'exclude_cam': False,
         'cached_only': False,
+        'dv_fel_only': False,
     }
 
 
@@ -865,7 +867,7 @@ def test_streamswindow_add_pairs_drain_resorts_and_preserves_focus_by_identity_n
     win.onInit()
     win.getControl(sw.LIST).selected_index = 0
 
-    def fake_sort_streams(pairs, key='quality'):
+    def fake_sort_streams(pairs, key='quality', prefer_dv_fel=False):
         # Put whatever is NOT the originally-focused pair first, so a
         # naive re-select-by-index (rather than by identity) would land
         # on the wrong row.
@@ -1041,7 +1043,7 @@ def test_apply_pending_full_rebuild_selects_visible_index_not_raw_index_when_a_f
     cam_info = {'addon': 'A', 'raw': 'Movie.2020.CAMRip.x264'}
     cam_stream = {'url': 'https://a.example/cam.mp4'}
 
-    def fake_sort_streams(pairs, key='quality'):
+    def fake_sort_streams(pairs, key='quality', prefer_dv_fel=False):
         # Sorts the newly-arrived (soon-to-be-filtered) cam pair AHEAD
         # of the already-focused row, so the old rendered prefix is no
         # longer a prefix of the re-sorted self.pairs - forcing the
@@ -1099,7 +1101,7 @@ def test_apply_pending_full_rebuild_clamps_selection_when_the_focused_pair_itsel
     new_cam_info = {'addon': 'A', 'raw': 'Movie.2021.CAMRip.x264'}
     new_cam_stream = {'url': 'https://a.example/new_cam.mp4'}
 
-    def fake_sort_streams(pairs, key='quality'):
+    def fake_sort_streams(pairs, key='quality', prefer_dv_fel=False):
         return pairs  # keep insertion order - the new pair lands strictly at the end
 
     monkeypatch.setattr(streaminfo, 'sort_streams', fake_sort_streams)
@@ -1186,3 +1188,86 @@ def test_the_skin_compares_quality_color_against_the_values_it_is_sent():
         compared = set(re.findall(r'quality_color\),([0-9A-Fa-f]+)\)', handle.read()))
     assert compared
     assert compared <= set(_QUALITY_COLOR_HEX.values())
+
+
+# ---------------------------------------------------------------------------
+# Dolby Vision FEL preference: sort, FEL-only filter, size-limit hint
+# ---------------------------------------------------------------------------
+
+
+def _dv_info(raw, profile, size_gb):
+    # No resolution/hdr: the row then falls back to its plain `raw` label.
+    return {'addon': 'AddonA', 'raw': raw, 'dv_profile': profile, 'size_bytes': int(size_gb * 1024 ** 3)}
+
+
+def test_merge_pending_ranks_fel_above_a_bigger_p7_only_when_the_setting_is_on(load_streamswindow):
+    ctx = load_streamswindow()
+    win = _make_window(ctx.streamswindow)
+    p7, fel = _dv_info('P7', 'P7', 80), _dv_info('FEL', 'FEL', 20)
+
+    win.add_pairs([(p7, {}), (fel, {})])
+    win._merge_pending()
+    assert [i['raw'] for i, _s in win.pairs] == ['P7', 'FEL']  # off: size wins as before
+
+    ctx.env.addon.settings['playback_dv_fel'] = 'true'
+    win.add_pairs([({'addon': 'AddonA', 'raw': 'late'}, {})])
+    win._merge_pending()
+    assert [i['raw'] for i, _s in win.pairs][:2] == ['FEL', 'P7']
+
+
+def test_fel_only_filters_the_picker_and_needs_the_preference(load_streamswindow):
+    ctx = load_streamswindow()
+    win = _make_window(ctx.streamswindow)
+    win.pairs = [(_dv_info('Plain', '', 5), {}), (_dv_info('Fel', 'FEL', 20), {})]
+    ctx.env.addon.settings['playback_dv_fel_only'] = 'true'
+
+    win.onInit()
+    assert [i.getLabel() for i in win.getControl(ctx.streamswindow.LIST).items] == ['Plain', 'Fel']
+
+    ctx.env.addon.settings['playback_dv_fel'] = 'true'
+    win.onInit()
+    assert [i.getLabel() for i in win.getControl(ctx.streamswindow.LIST).items] == ['Fel']
+    assert 'Hidden by filters: 1' in win.getControl(ctx.streamswindow.INFO_PANEL).text
+
+
+def test_fel_only_without_any_fel_stream_falls_back_to_every_stream_with_the_notice(load_streamswindow):
+    ctx = load_streamswindow()
+    win = _make_window(ctx.streamswindow)
+    win.pairs = [(_dv_info('A', 'P7', 20), {}), (_dv_info('B', '', 5), {})]
+    ctx.env.addon.settings['playback_dv_fel'] = 'true'
+    ctx.env.addon.settings['playback_dv_fel_only'] = 'true'
+
+    win.onInit()
+
+    assert [i.getLabel() for i in win.getControl(ctx.streamswindow.LIST).items] == ['A', 'B']
+    assert 'STR30264' in win.getControl(ctx.streamswindow.INFO_PANEL).text
+
+
+def test_size_limit_hint_names_the_fel_and_p7_streams_it_hides(load_streamswindow):
+    ctx = load_streamswindow()
+    win = _make_window(ctx.streamswindow)
+    win.pairs = [
+        (_dv_info('Small', '', 5), {}), (_dv_info('BigFel', 'FEL', 60), {}),
+        (_dv_info('BigP7', 'P7', 70), {}), (_dv_info('BigP8', 'P8', 70), {}),
+    ]
+    ctx.env.addon.settings['playback_max_size_gb'] = '10'
+
+    win.onInit()
+    text = win.getControl(ctx.streamswindow.INFO_PANEL).text
+    assert 'Hidden by filters: 3' in text and 'DV FEL/P7' not in text  # preference off: no hint
+
+    ctx.env.addon.settings['playback_dv_fel'] = 'true'
+    win.onInit()
+    assert 'DV FEL/P7 hidden by size: 2' in win.getControl(ctx.streamswindow.INFO_PANEL).text
+
+
+def test_size_limit_hint_does_not_blame_the_size_limit_for_what_fel_only_hides(load_streamswindow):
+    ctx = load_streamswindow()
+    win = _make_window(ctx.streamswindow)
+    win.pairs = [(_dv_info('Fel', 'FEL', 5), {}), (_dv_info('BigP7', 'P7', 70), {})]
+    ctx.env.addon.settings.update({'playback_max_size_gb': '10', 'playback_dv_fel': 'true',
+                                   'playback_dv_fel_only': 'true'})
+
+    win.onInit()
+
+    assert 'DV FEL/P7' not in win.getControl(ctx.streamswindow.INFO_PANEL).text

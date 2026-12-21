@@ -23,6 +23,8 @@ from lib.stremio.streaminfo import (
     _scan_languages,
     _segment_after,
     clean_text,
+    dv_hidden_by_size,
+    dv_rank,
     escape_label,
     filter_streams,
     filter_summary,
@@ -82,6 +84,7 @@ EXPECTED_INFO_KEYS = {
     "service",
     "cached",
     "release",
+    "dv_profile",
     "label",
 }
 
@@ -1486,3 +1489,118 @@ def test_escape_label_neutralises_escvar():
 def test_superscript_service_codes_read_as_plain_ones(name, service, cached):
     info = parse_stream({"name": name, "description": "x"}, addon_name="AIOStreams")
     assert (info["service"], info["cached"]) == (service, cached)
+
+
+# --- Dolby Vision profile (dv_profile) --------------------------------------
+
+
+def _dv(name):
+    return parse_stream({"name": name, "title": "", "description": "", "behaviorHints": {}})["dv_profile"]
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("Movie 2160p Remux DV FEL HEVC", "FEL"),
+    ("Movie 2160p BluRay Dolby Vision BL+EL+RPU", "FEL"),
+    ("Movie 2160p WEB-DL DV P7", "P7"),
+    ("Movie 2160p WEB-DL Dolby Vision Profile 7", "P7"),
+    ("Movie 2160p Remux DV HEVC", "P7"),          # UHD BD remux with DV: P7 by format
+    ("Movie 2160p Remux DV MEL", "MEL"),          # explicit MEL beats the inferred P7
+    ("Movie 2160p Remux DV P8", "P8"),
+    ("Movie 2160p Remux DV BL+RPU", "DV"),        # single layer: never P7
+    ("Movie 2160p Remux DV Hybrid", "DV"),        # Hybrid alone implies nothing
+    ("Movie 1080p Remux DV", "DV"),               # not a UHD remux
+    ("Movie 2160p WEB-DL DV P8", "P8"),
+    ("Movie 2160p WEB-DL DV P5", "P5"),
+    ("Movie 2160p WEB-DL DV", "DV"),
+    ("Movie 2160p BluRay DV", "DV"),              # not a remux: nothing to infer
+    ("Movie 2160p Remux HDR10", ""),
+    ("Movie 2160p Remux P7 HEVC", ""),            # no DV hint: P7 alone is not Dolby Vision
+    ("Movie 2160p Remux FEL", ""),
+])
+def test_parse_stream_dv_profile(name, expected):
+    assert _dv(name) == expected
+
+
+def test_dv_rank_orders_fel_above_p7_above_mel_above_p8_above_p5_above_dv_above_none():
+    order = ["FEL", "P7", "MEL", "P8", "P5", "DV", ""]
+    ranks = [dv_rank({"dv_profile": tag}) for tag in order]
+    assert ranks == sorted(ranks, reverse=True) and len(set(ranks)) == len(order)
+    assert dv_rank({}) == dv_rank(None) == 0
+
+
+def test_dv_badge_shows_the_profile_in_flags_and_label_without_repeating_the_release_marker():
+    info = parse_stream({"name": "Movie 2160p Remux HEVC DV FEL Extended", "title": "",
+                         "description": "", "behaviorHints": {}})
+    assert info["dv_profile"] == "FEL" and info["release"] == ["FEL", "Extended"]
+    assert "DV FEL" in stream_fields(info)["flags"]
+    assert "DV FEL" in format_label(info)
+    assert format_details(info) == "Extended"  # FEL is on the badge, not repeated
+
+
+def test_dv_badge_plain_dv_and_unknown_profile_keep_the_old_text():
+    info = _info(hdr=["DV", "HDR10"], dv_profile="DV", release=["Hybrid"])
+    assert stream_fields(info)["flags"] == "DV \u00b7 HDR10"
+    assert format_details(info) == "Hybrid"
+    assert stream_fields(_info(hdr=["DV"]))["flags"] == "DV"  # no dv_profile key at all
+
+
+def test_dv_badge_keeps_a_release_marker_that_is_not_the_profile():
+    info = _info(hdr=["DV"], dv_profile="P7", release=["P7", "BL+RPU"])
+    assert "DV P7" in stream_fields(info)["flags"]
+    assert format_details(info) == "BL+RPU"
+
+
+def _dvpair(profile, size_gb, resolution="2160p", seeders=None, tag=None):
+    info = _info(resolution, seeders=seeders, size_bytes=int(size_gb * 1024 ** 3), dv_profile=profile)
+    info["tag"] = tag or "%s-%s" % (profile or "none", size_gb)
+    return (info, {})
+
+
+def _tags(pairs):
+    return [pair[0]["tag"] for pair in pairs]
+
+
+def test_sort_prefers_fel_over_a_bigger_p7_when_the_setting_is_on():
+    pairs = [_dvpair("P7", 80), _dvpair("", 90), _dvpair("MEL", 50), _dvpair("FEL", 20), _dvpair("P8", 60)]
+    on = sort_streams(pairs, prefer_dv_fel=True)
+    assert _tags(on) == ["FEL-20", "P7-80", "MEL-50", "P8-60", "none-90"]
+
+
+def test_sort_dv_rank_stays_inside_the_resolution_tier():
+    pairs = [_dvpair("", 5, "2160p", tag="uhd"), _dvpair("FEL", 5, "1080p", tag="hd-fel")]
+    assert _tags(sort_streams(pairs, prefer_dv_fel=True)) == ["uhd", "hd-fel"]
+
+
+def test_sort_with_the_setting_off_is_unchanged():
+    pairs = [_dvpair("P7", 80), _dvpair("", 90), _dvpair("MEL", 50), _dvpair("FEL", 20)]
+    assert _tags(sort_streams(pairs)) == ["none-90", "P7-80", "MEL-50", "FEL-20"]
+    assert sort_streams(pairs, prefer_dv_fel=False) == sort_streams(pairs)
+
+
+@pytest.mark.parametrize("key", ["size", "seeders"])
+def test_sort_by_size_or_seeders_leads_with_dv_rank_when_on(key):
+    pairs = [_dvpair("", 90, seeders=500), _dvpair("FEL", 20, seeders=1)]
+    assert _tags(sort_streams(pairs, key=key, prefer_dv_fel=True)) == ["FEL-20", "none-90"]
+    assert _tags(sort_streams(pairs, key=key)) == ["none-90", "FEL-20"]
+
+
+def test_sort_none_keeps_the_addons_order_even_when_preferring_fel():
+    pairs = [_dvpair("", 90), _dvpair("FEL", 20)]
+    assert sort_streams(pairs, key="none", prefer_dv_fel=True) == pairs
+
+
+def test_filter_dv_fel_only_keeps_only_streams_that_say_fel():
+    pairs = [_dvpair("FEL", 20), _dvpair("P7", 80), _dvpair("DV", 5), _dvpair("", 5)]
+    assert _tags(filter_streams(pairs, dv_fel_only=True)) == ["FEL-20"]
+    assert filter_streams(pairs, dv_fel_only=True, cached_only=True) == []
+    assert filter_streams(pairs) == pairs
+
+
+def test_dv_hidden_by_size_counts_only_fel_and_p7_over_a_known_limit():
+    gib = 1024 ** 3
+    pairs = [_dvpair("FEL", 60), _dvpair("P7", 70), _dvpair("MEL", 70), _dvpair("FEL", 10),
+             _dvpair("P7", 0)]
+    pairs[4][0]["size_bytes"] = None
+    assert dv_hidden_by_size(pairs, 50 * gib) == 2
+    assert dv_hidden_by_size(pairs, 0) == 0
+    assert dv_hidden_by_size(pairs, -5) == 0

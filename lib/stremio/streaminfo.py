@@ -444,6 +444,42 @@ _RELEASE_ALWAYS_PATTERNS = (
 )
 _MAX_RELEASE = 6
 
+#: Normalized Dolby Vision profile, best first for a player that decodes
+#: the enhancement layer: FEL (full enhancement layer) > P7 (dual layer,
+#: layer type unknown) > MEL (minimal enhancement layer) > P8 (single layer,
+#: HDR10-compatible) > P5 (single layer, IPT-PQ) > DV (Dolby Vision, nothing
+#: more known). '' (no Dolby Vision) ranks below all of them. The order is
+#: the product's: FEL is ALWAYS above P7 whatever the size or bitrate.
+DV_PROFILE_ORDER = ('FEL', 'P7', 'MEL', 'P8', 'P5', 'DV')
+_DV_PROFILE_RANK = {tag: len(DV_PROFILE_ORDER) - index for index, tag in enumerate(DV_PROFILE_ORDER)}
+
+
+def dv_rank(info):
+    """Rank of `info['dv_profile']` (higher is better, 0 = no Dolby Vision)."""
+    return _DV_PROFILE_RANK.get((info or {}).get('dv_profile') or '', 0)
+
+
+def _parse_dv_profile(text, resolution, source):
+    """Normalized Dolby Vision profile of a release name, '' without DV.
+
+    Only what the name says is believed, with one inference: a Remux of a
+    2160p release carrying DV, with no layer or profile marker at all, is
+    P7, because a UHD Blu-ray's Dolby Vision is dual layer by format.
+    FEL is never inferred - only an explicit ``FEL`` / ``BL+EL+RPU`` is FEL.
+    The inference is withheld when the name shows it does not hold: an
+    explicit MEL/P8/P5, ``BL+RPU`` (single layer), or ``Hybrid`` (a remap
+    of another source, not a straight disc remux).
+    """
+    if not _DV_HINT_RE.search(text):
+        return ''
+    tags = {tag for tag, pattern in _DV_PROFILE_PATTERNS if pattern.search(text)}
+    for tag in ('FEL', 'MEL', 'P7', 'P8', 'P5'):
+        if tag in tags:
+            return tag
+    if source == 'Remux' and resolution == '2160p' and not tags:
+        return 'P7'
+    return 'DV'
+
 
 def _parse_release(text):
     patterns = _RELEASE_ALWAYS_PATTERNS
@@ -913,6 +949,8 @@ def parse_stream(stream, addon_name=''):
     tracker, group = _parse_tracker_group(pre_clean, filename, addon)
     label = _stream_label(name, title or description, addon)
     service, cached = _parse_cache_state(raw, pre_clean, name)
+    resolution = _match_first(_RESOLUTION_PATTERNS, raw)
+    source = _match_first(_SOURCE_PATTERNS, raw)
 
     return {
         # `addon` is interpolated into `format_label()`'s OWN
@@ -924,8 +962,8 @@ def parse_stream(stream, addon_name=''):
         # escaped here at parse time instead.
         'addon': escape_label(addon),
         'title': display_title,
-        'resolution': _match_first(_RESOLUTION_PATTERNS, raw),
-        'source': _match_first(_SOURCE_PATTERNS, raw),
+        'resolution': resolution,
+        'source': source,
         'codec': _match_first(_CODEC_PATTERNS, raw),
         'hdr': _parse_hdr(raw),
         'size_bytes': size_bytes,
@@ -944,6 +982,7 @@ def parse_stream(stream, addon_name=''):
         'service': service,
         'cached': cached,
         'release': _parse_release(raw),
+        'dv_profile': _parse_dv_profile(raw, resolution, source),
         'label': label,
     }
 
@@ -999,6 +1038,18 @@ _RESOLUTION_COLORS = {
 SEEDERS_SYMBOL = '\u25b2'
 
 
+def _hdr_badges(info):
+    """``info['hdr']`` as displayed: the plain ``DV`` tag carries its
+    normalized profile (``DV FEL``, ``DV P7``, ...) when one is known. The
+    details line drops the raw release tag equal to that profile, so a row
+    never says ``DV FEL`` and ``FEL`` side by side."""
+    profile = info.get('dv_profile') or ''
+    hdr = list(info.get('hdr') or [])
+    if profile and profile != 'DV':
+        hdr = ['DV %s' % profile if tag == 'DV' else tag for tag in hdr]
+    return hdr
+
+
 def format_details(info):
     """Build the plain-text second-line row detail for the streams view.
 
@@ -1018,7 +1069,8 @@ def format_details(info):
 
     languages_part = ' / '.join(info.get('languages') or [])
     bitrate_part = info.get('bitrate') or ''
-    release_part = ' '.join(info.get('release') or [])
+    profile = info.get('dv_profile') or ''
+    release_part = ' '.join(tag for tag in (info.get('release') or []) if tag != profile)
     group_part = info.get('group') or ''
     tracker_part = info.get('tracker') or ''
 
@@ -1056,7 +1108,7 @@ def format_label(info, include_addon=True):
         if resolution else ''
     )
     source_part = '[B]%s[/B]' % info['source'] if info.get('source') else ''
-    codec_hdr_bits = ([info['codec']] if info.get('codec') else []) + list(info.get('hdr') or [])
+    codec_hdr_bits = ([info['codec']] if info.get('codec') else []) + _hdr_badges(info)
     codec_hdr_part = ' '.join(codec_hdr_bits)
     head = ' '.join(part for part in (resolution_part, source_part, codec_hdr_part) if part)
 
@@ -1131,7 +1183,7 @@ def stream_fields(info):
     """
     info = info or {}
 
-    codec_hdr_bits = ([info['codec']] if info.get('codec') else []) + list(info.get('hdr') or [])
+    codec_hdr_bits = ([info['codec']] if info.get('codec') else []) + _hdr_badges(info)
     flags_bits = codec_hdr_bits + list(info.get('audio') or [])
 
     seeders = info.get('seeders')
@@ -1223,7 +1275,7 @@ def _desc_none_last(value):
     return (value is None, -(value or 0))
 
 
-def sort_streams(pairs, key='quality'):
+def sort_streams(pairs, key='quality', prefer_dv_fel=False):
     """Return a new, stably-sorted list of ``(info, stream)`` pairs.
 
     - ``'quality'`` (default): resolution tier desc, then seeders desc
@@ -1240,6 +1292,13 @@ def sort_streams(pairs, key='quality'):
     one built from whatever `parse_stream()` managed to scrape out of
     the titles. For those setups the right amount of sorting is none.
 
+    `prefer_dv_fel` (the "my player decodes Dolby Vision FEL" setting) puts
+    `dv_rank()` (FEL > P7 > MEL > P8 > P5 > DV > none) above every other
+    criterion, so FEL is always above P7 whatever the size or bitrate. In
+    ``'quality'`` it ranks within a resolution tier; ``'size'`` and
+    ``'seeders'`` have no tier, so it leads them outright. ``'none'`` keeps
+    the addons' own order regardless. Off, the order is exactly the above.
+
     The list is still COPIED, never handed back as the caller's own
     object: `sort_streams()`'s contract is a new list (callers rebind
     `self.pairs` to the result while other code holds the old one), and
@@ -1249,16 +1308,19 @@ def sort_streams(pairs, key='quality'):
 
     if key == 'none':
         return pairs
-    if key == 'size':
-        return sorted(pairs, key=lambda pair: _desc_none_last(pair[0].get('size_bytes')))
-    if key == 'seeders':
-        return sorted(pairs, key=lambda pair: _desc_none_last(pair[0].get('seeders')))
+    if key in ('size', 'seeders'):
+        field = 'size_bytes' if key == 'size' else 'seeders'
+        if prefer_dv_fel:
+            return sorted(pairs, key=lambda pair: (-dv_rank(pair[0]), _desc_none_last(pair[0].get(field))))
+        return sorted(pairs, key=lambda pair: _desc_none_last(pair[0].get(field)))
 
     def quality_key(pair):
         info = pair[0]
         tier = _RESOLUTION_TIER.get(info.get('resolution') or '', 0)
+        rank = (-dv_rank(info),) if prefer_dv_fel else ()
         return (
             -tier,
+            *rank,
             _desc_none_last(info.get('seeders')),
             _desc_none_last(info.get('size_bytes')),
         )
@@ -1301,7 +1363,9 @@ _CAM_FILTER_RE = re.compile(
 )
 
 
-def filter_streams(entries, min_height=0, max_size_bytes=0, exclude_cam=False, cached_only=False):
+def filter_streams(
+    entries, min_height=0, max_size_bytes=0, exclude_cam=False, cached_only=False, dv_fel_only=False,
+):
     """Return the subset of `entries` (``(info, stream)`` pairs, the same
     shape `sort_streams()` takes/returns) that pass every ACTIVE filter,
     order preserved. Each argument's falsy value (0/False) means "no
@@ -1323,13 +1387,17 @@ def filter_streams(entries, min_height=0, max_size_bytes=0, exclude_cam=False, c
     report one) is DROPPED, not kept, because "only show me sources I
     know are cached" has no honest "unknown, keep it anyway" reading
     the way an unparsed resolution/size does.
+
+    `dv_fel_only` is asymmetric the same way: only a stream whose name says
+    FEL (``info['dv_profile'] == 'FEL'``) stays - FEL is never inferred, so
+    a stream that does not say it is not one.
     """
     entries = list(entries or [])
     # Only a positive limit is a limit: 0 is "off" and a negative one (a
     # hand-edited setting) would otherwise drop every entry that has a size.
     min_height = max(min_height or 0, 0)
     max_size_bytes = max(max_size_bytes or 0, 0)
-    if not (min_height or max_size_bytes or exclude_cam or cached_only):
+    if not (min_height or max_size_bytes or exclude_cam or cached_only or dv_fel_only):
         return entries
 
     kept = []
@@ -1347,6 +1415,8 @@ def filter_streams(entries, min_height=0, max_size_bytes=0, exclude_cam=False, c
         if exclude_cam and _CAM_FILTER_RE.search(info.get('raw') or ''):
             continue
         if cached_only and info.get('cached') is not True:
+            continue
+        if dv_fel_only and info.get('dv_profile') != 'FEL':
             continue
         kept.append(pair)  # the ORIGINAL pair object, not a rebuilt tuple -
         # streamswindow.py's own append-only render fast path tells
@@ -1366,3 +1436,21 @@ def filter_summary(total, kept):
     negative reading if it ever did.
     """
     return total, max(total - kept, 0)
+
+
+def dv_hidden_by_size(entries, max_size_bytes):
+    """How many FEL/P7 streams of `entries` the size limit alone removes
+    (`filter_streams()`'s own rule: a KNOWN size over the limit). The caller
+    passes the entries that survive every OTHER filter, so a stream another
+    filter hides is not blamed on the size limit. 0 when there is no limit.
+    """
+    max_size_bytes = max(max_size_bytes or 0, 0)
+    if not max_size_bytes:
+        return 0
+    count = 0
+    for info, _stream in entries or ():
+        info = info or {}
+        size_bytes = info.get('size_bytes')
+        if info.get('dv_profile') in ('FEL', 'P7') and size_bytes is not None and size_bytes > max_size_bytes:
+            count += 1
+    return count
