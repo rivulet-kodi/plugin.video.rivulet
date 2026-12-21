@@ -4,6 +4,12 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.51.0
+
+- New: skip intros, recaps and credits. A "Skip intro" button appears during the intro (timestamps from SkipDB and IntroDB); auto-skip is an option in Settings.
+- New: the next-episode countdown starts when the credits begin, and an episode counts as watched once its credits start (when the timestamps match your release).
+- New: Dolby Vision streams are labelled FEL, P7, MEL, P8 or P5. If your player decodes FEL, a setting puts FEL first (then P7), and another shows only FEL streams.
+
 ## v0.50.6
 
 - Fix: ftp, archive and NZB streams whose name contains an emoji now reach the engine intact.
