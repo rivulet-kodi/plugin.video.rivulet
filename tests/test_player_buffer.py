@@ -1365,7 +1365,7 @@ def test_resolve_asks_to_resume_before_the_dialog_and_prebuffer(kodi_stubs, monk
     order = []
     _ServerScript(resolve_url='http://127.0.0.1:11470/%s/0' % INFO_HASH).install(monkeypatch, player)
     monkeypatch.setattr(player, '_ask_resume_point', lambda *a: order.append('resume') or (5000, 600000))
-    monkeypatch.setattr(player, '_record_now_playing', lambda *a: order.append(('record', a[-1])))
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: order.append(('record', a[4])))
 
     def fake_prebuffer(server, stream, url, dialog, monitor, item_meta=None, resume=None):
         order.append('prebuffer')
@@ -1711,7 +1711,7 @@ def test_resolve_with_a_resume_point_skips_the_prompt_and_threads_it_to_the_preb
     recorded = []
     seen = []
     accepted = []
-    monkeypatch.setattr(player, '_record_now_playing', lambda *a: recorded.append(a[-1]))
+    monkeypatch.setattr(player, '_record_now_playing', lambda *a: recorded.append(a[4]))
 
     def no_lookup(*_args):
         raise AssertionError('the stored progress was looked up although the caller chose the resume point')

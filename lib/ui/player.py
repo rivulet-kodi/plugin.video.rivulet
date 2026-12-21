@@ -368,7 +368,7 @@ def _ask_resume_point(stype, sid, video_id, item_meta):
         return None
 
 
-def _record_now_playing(stype, sid, video_id, item_meta, resume_offset_ms):
+def _record_now_playing(stype, sid, video_id, item_meta, resume_offset_ms, play_url=None):
     """Best-effort: persist the "now playing" context
     (`lib.store.Store.set_now_playing`, consumed by
     `lib.service_runner`'s background progress tracker) and queue the
@@ -393,6 +393,9 @@ def _record_now_playing(stype, sid, video_id, item_meta, resume_offset_ms):
             'name': (item_meta or {}).get('label') or meta.get('name') or '',
             'poster': art.get('poster') or meta.get('poster'),
             'started_at': iso8601_utc(),
+            # What Kodi is about to play: lets the service accept this
+            # context for a slow open without accepting it for another video.
+            'play_url': play_url,
         }
         if _is_live_item(stype, item_meta):
             # The service then never writes local progress or sends watched
@@ -1913,7 +1916,7 @@ def _resolve_playable_item(stream, stype, sid, item_meta=None, video_id=None, re
     if list_item is None:
         _abandon_session(session_before)
         return None, None
-    _record_now_playing(stype, sid, video_id, item_meta, resume[0] if resume else None)
+    _record_now_playing(stype, sid, video_id, item_meta, resume[0] if resume else None, url)
     return url, list_item
 
 

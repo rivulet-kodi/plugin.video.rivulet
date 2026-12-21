@@ -258,3 +258,10 @@ def test_next_video_treats_a_date_only_release_as_midnight_utc():
 
     assert following('2026-05-02') is None
     assert following('2026-05-01')['id'] == 'b'
+
+
+def test_next_video_reads_a_date_with_trailing_garbage_as_not_a_timestamp():
+    """Only a complete YYYY-MM-DD is a date: a malformed time part stays
+    "not a timestamp" (aired), not midnight of that day."""
+    meta = {'videos': [_video('a', 1, 1), _video('b', 1, 2, released='2999-01-01Tbroken')]}
+    assert next_video(meta, 'a')['id'] == 'b'

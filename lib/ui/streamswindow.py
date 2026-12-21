@@ -1892,10 +1892,12 @@ def _try_binge_watch(stype, meta, poster, art, video_id, played_info):
             # under "cached only", a CAM release, an oversized remux). With
             # nothing left the chain stops and the picker opens, whose
             # "hidden" status line says why.
-            next_pairs = streaminfo.filter_streams(next_pairs, **_read_stream_filters())
-            if not next_pairs:
+            # `next_pairs` stays the whole sorted list: it is what the picker
+            # reopens with for this episode.
+            playable_pairs = streaminfo.filter_streams(next_pairs, **_read_stream_filters())
+            if not playable_pairs:
                 return last_played
-            picked_info, picked_stream = pick_binge_stream(next_pairs, binge_group)
+            picked_info, picked_stream = pick_binge_stream(playable_pairs, binge_group)
 
             countdown = _binge_countdown(_binge_label(candidate), countdown_seconds)
             if countdown is None:

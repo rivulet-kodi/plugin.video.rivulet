@@ -1500,3 +1500,35 @@ def test_the_speed_is_forgotten_once_a_push_landed(monkeypatch):
     puts, player = _two_pushes_90s_apart(monkeypatch, ['1.50', '1.50', '1.50'], jump_s=135)
     assert player._push_mark._speeds == []
     assert len(puts) == 2
+
+
+def _aged_context(seconds, play_url='https://a.example/v.mp4'):
+    started = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)
+    return dict(_CONTEXT, started_at=started.strftime('%Y-%m-%dT%H:%M:%SZ'), play_url=play_url)
+
+
+def test_onavstarted_accepts_a_slow_open_of_the_file_the_context_names():
+    store = _FakeProgressStore(now_playing=_aged_context(90), resume_offset_ms=45000)
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False) as (env, player, logs):
+        player.getPlayingFile = lambda: 'https://a.example/v.mp4|User-Agent=x'
+        player.onAVStarted()
+    assert env.player_seek_calls == [45.0]
+
+
+def test_onavstarted_rejects_an_old_context_for_an_unrelated_file():
+    store = _FakeProgressStore(now_playing=_aged_context(90), resume_offset_ms=45000)
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False) as (env, player, logs):
+        player.getPlayingFile = lambda: 'https://a.example/other.mp4'
+        player.onAVStarted()
+    assert env.player_seek_calls == []
+    assert store.get_now_playing() is None
+
+
+def test_onavstarted_rejects_a_context_past_the_matched_limit_even_for_the_same_file():
+    store = _FakeProgressStore(
+        now_playing=_aged_context(service_runner.MAX_MATCHED_STARTUP_AGE_SECONDS + 30), resume_offset_ms=45000,
+    )
+    with _progress_player_env(store, _FakeProgressAPI(), sync_enabled=False) as (env, player, logs):
+        player.getPlayingFile = lambda: 'https://a.example/v.mp4'
+        player.onAVStarted()
+    assert env.player_seek_calls == []
