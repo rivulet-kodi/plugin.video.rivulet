@@ -142,7 +142,7 @@ def test_a_stop_during_the_countdown_is_not_a_hand_off():
     rig = Rig(countdown=countdown)
     rig.ready()
     assert rig.tick(START) is None
-    assert not rig.binge.confirmed and rig.binge.prepared is None
+    assert not rig.binge.confirmed and rig.binge.outcome == outrobinge.INTERRUPTED
 
 
 def test_a_stop_before_the_credits_cancels_the_prefetch_and_discards_its_result():
@@ -194,3 +194,47 @@ def test_failures_in_the_lookup_the_fetch_and_the_publisher_are_swallowed():
             while pending:
                 pending.pop(0)()
             assert binge.tick(position, 2700) in (None, outrobinge.HANDOFF)
+
+
+def test_close_withdraws_a_standing_countdown_promise():
+    rig = Rig()
+    rig.ready()                                 # armed: the service hides its button
+    rig.binge.close()
+    assert rig.published[-1] == {'outro_countdown': False}
+    n = len(rig.published)
+    rig.binge.close()
+    assert len(rig.published) == n              # once only
+
+
+def test_close_without_a_promise_publishes_nothing():
+    rig = Rig()
+    rig.tick(100)
+    rig.binge.close()
+    assert rig.published == []
+
+
+def test_close_after_a_hand_off_does_not_republish():
+    rig = Rig()
+    rig.ready()
+    assert rig.tick(START) == outrobinge.HANDOFF
+    n = len(rig.published)
+    rig.binge.close()
+    assert len(rig.published) == n
+
+
+def test_a_countdown_cut_by_the_end_of_the_file_is_interrupted_not_declined():
+    def countdown(label, secs, should_stop):
+        rig.playing = False
+        return None
+
+    rig = Rig(countdown=countdown)
+    rig.ready()
+    assert rig.tick(START) is None
+    assert rig.binge.outcome == outrobinge.INTERRUPTED and rig.binge.prepared == 'ready'
+
+
+def test_back_is_a_declined_outcome():
+    rig = Rig(verdict=None)
+    rig.ready()
+    rig.tick(START)
+    assert rig.binge.outcome == outrobinge.DECLINED and rig.binge.prepared is None

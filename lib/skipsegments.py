@@ -45,13 +45,9 @@ QUALITY_AGNOSTIC = 'agnostic'
 #: Every IntroDB segment: one anonymous submission with no release match.
 QUALITY_UNVERIFIED = 'unverified'
 
-#: A SkipDB segment that was not release-matched but that IntroDB's own,
-#: independent submission agrees with (within `AGREEMENT_MS`).
-QUALITY_CORROBORATED = 'corroborated'
-
 #: What a segment is worth: against another provider's disagreeing one, and
 #: whether its start may mark an episode watched (`trusted_outro_start_ms`).
-TRUSTED_QUALITIES = frozenset((QUALITY_EXACT, QUALITY_SHIFTED, QUALITY_CORROBORATED))
+TRUSTED_QUALITIES = frozenset((QUALITY_EXACT, QUALITY_SHIFTED))
 
 #: One validated segment. Times are milliseconds from the start of the file.
 Segment = namedtuple('Segment', 'kind start_ms end_ms source quality')
@@ -217,11 +213,7 @@ def _pick(skipdb, introdb):
     """One kind's winner among the two providers' validated segments."""
     if skipdb is None:
         return introdb
-    if introdb is None:
-        return skipdb
-    if _agree(skipdb, introdb):
-        if skipdb.quality == QUALITY_AGNOSTIC:
-            return skipdb._replace(quality=QUALITY_CORROBORATED)
+    if introdb is None or _agree(skipdb, introdb):
         return skipdb
     # They disagree: only a release-matched SkipDB answer is a reason to
     # prefer one over the other; otherwise nobody is believed.
@@ -279,10 +271,10 @@ def outro_start_ms(segments):
 
 def trusted_outro_start_ms(segments):
     """:func:`outro_start_ms`, but only for an outro worth marking an
-    episode watched on: SkipDB's release-matched answer (exact/shifted) or
-    one both providers agree on. A lone IntroDB (or unmatched SkipDB)
-    outro still drives the button and the countdown, never the watched
-    mark: one anonymous submission is too weak to finish an episode on."""
+    episode watched on: SkipDB's release-matched answer (exact/shifted). An
+    IntroDB (or unmatched SkipDB) outro still drives the button and the
+    countdown, never the watched mark: one anonymous submission is too weak
+    to finish an episode on."""
     outro = segments.get(OUTRO) if segments else None
     if outro is None or outro.quality not in TRUSTED_QUALITIES:
         return None

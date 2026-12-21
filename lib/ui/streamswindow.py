@@ -1125,7 +1125,10 @@ def _wait_for_playback_end_loop(player, monitor, start_timeout, tick, outro):
     stops the player itself and reports `(True, True)` - an end like any
     other, as far as the caller's binge-watching is concerned - instead of
     waiting for the file to finish. Backing out of that countdown changes
-    nothing here.
+    nothing here while the video plays on; once it ends the picker reopens
+    instead of a second countdown. A file that ends while the countdown
+    still runs counts as the countdown's confirmation (`outro.confirmed`,
+    so the caller plays on without asking again); a user stop never does.
 
     `player`/`monitor` are injectable (unit tests pass tiny fakes);
     an injected `player` is asked for its own `ended_naturally`
@@ -1190,6 +1193,16 @@ def _wait_for_playback_end_loop(player, monitor, start_timeout, tick, outro):
                 return True, False
         if not _await_player_closed(player, monitor, tick):
             return False, False
+        if outro is not None and not handed_off and outro.outcome is not None:
+            ended = getattr(player, 'ended_naturally', False)
+            if outro.outcome == outrobinge.INTERRUPTED and ended:
+                # The file ended while the credits countdown ran: that is its
+                # outcome (play on), not a reason to ask a second time.
+                outro.confirmed = True
+            elif outro.outcome == outrobinge.INTERRUPTED:
+                outro.prepared = None           # the viewer stopped: nothing plays next
+            elif ended:
+                return True, False              # Back on the countdown: not now, as declined
         if handed_off:
             # Stopped by the countdown the viewer confirmed, which is a
             # finished episode: not a user stop, and not a stall.

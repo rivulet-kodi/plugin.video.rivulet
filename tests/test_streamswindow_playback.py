@@ -2343,6 +2343,7 @@ class _FakeOutro:
         self.confirmed = True
         self.prepared = ('pairs', {}, {})
         self.closed = False
+        self.outcome = None
 
     def tick(self, position, total, still_playing=None):
         self.ticks.append((position, total))
@@ -2502,3 +2503,86 @@ def test_publish_to_now_playing_only_touches_the_context_of_that_video(load_stre
     store.context = None
     sw._publish_to_now_playing('series', 'tt1:1:1', {'outro_countdown': True})
     assert store.context is None
+
+
+def test_every_stage_of_the_credits_countdown_gets_the_players_stop_signal(load_streamswindow, monkeypatch):
+    """OutroBinge -> countdown, _binge_countdown -> RivuletCountdown.run and
+    _prepare_next_episode -> the silent fetch all get a live `should_stop`
+    that flips when the player stops (never None, never the spinner)."""
+    import sys
+
+    from lib import outrobinge
+    from lib.skipsegments import Segment
+    ctx = load_streamswindow()
+    sw = ctx.streamswindow
+    _outro_settings(ctx)
+    meta = {'id': 'tt0903747', 'videos': [
+        {'id': 'tt0903747:1:1', 'season': 1, 'episode': 1}, {'id': 'tt0903747:1:2', 'season': 1, 'episode': 2}]}
+    binge = sw._new_outro_binge('series', meta, 'tt0903747', 'tt0903747:1:1', None)
+    playing = {'on': True}
+    seen = {}
+
+    def quiet_fetch(stype, sid, _meta, should_stop):
+        seen['fetch'] = should_stop
+        return [({}, {'url': 'https://a.example/a.mp4'})]
+
+    monkeypatch.setattr(sw, '_fetch_stream_pairs_quietly', quiet_fetch)
+    monkeypatch.setattr(sw, '_fetch_stream_pairs', lambda *a, **k: pytest.fail('the spinner fetch over the video'))
+    monkeypatch.setattr(sw, '_sort_pairs', lambda pairs: pairs)
+    monkeypatch.setattr(sw, '_read_stream_filters', lambda: {})
+    monkeypatch.setattr(sw.streaminfo, 'filter_streams', lambda pairs, **kw: pairs)
+    monkeypatch.setattr(sw, 'pick_binge_stream', lambda pairs, group: pairs[0])
+
+    class Countdown:
+        def run(self, heading, message, seconds, monitor=None, should_stop=None):
+            seen['run'] = should_stop
+            return True
+
+    monkeypatch.setattr(sys.modules['lib.ui.dialogs'], 'RivuletCountdown', Countdown)
+    pending = []
+    binge._spawn = pending.append
+    binge._lookup = lambda *a: {'outro': Segment('outro', 2500000, 2680000, 'skipdb', 'exact')}
+
+    def tick(position):
+        return binge.tick(position, 2700, still_playing=lambda: playing['on'])
+
+    tick(100)
+    pending.pop()()
+    tick(101)
+    pending.pop()()
+    tick(102)
+    assert tick(2500) == outrobinge.HANDOFF
+    for stage in ('fetch', 'run'):
+        assert callable(seen[stage]), stage
+    assert seen['run']() is False                  # still playing ...
+    playing['on'] = False
+    assert seen['run']() is True                   # ... the stop reaches the dialog
+    binge.close()
+    assert seen['fetch']() is True                 # ... and the prefetch
+
+
+class _OutcomeOutro(_FakeOutro):
+    """Reports how a countdown that was shown ended, without a hand-off."""
+
+    def __init__(self, outcome, prepared=('pairs', {}, {})):
+        super().__init__(None)
+        self.confirmed = False
+        self.outcome = outcome
+        self.prepared = prepared
+
+
+@pytest.mark.parametrize('outcome,ended,expected,confirmed,keeps', [
+    ('interrupted', True, (True, True), True, True),      # the file ended under the countdown: play on once
+    ('interrupted', False, (True, False), False, False),  # the viewer stopped: no next episode
+    ('declined', True, (True, False), False, True),       # Back, then the end: not now, no second countdown
+])
+def test_a_countdown_cut_short_is_honoured_once_the_player_closed(
+        load_streamswindow, outcome, ended, expected, confirmed, keeps):
+    sw = load_streamswindow().streamswindow
+    player = _CreditsPlayer([100.0, 2699.0, 2699.0, 2699.0, 2699.0])
+    player.ended_naturally = ended
+    outro = _OutcomeOutro(outcome)
+    result = sw._wait_for_playback_end(player=player, monitor=_ScriptedMonitor(), start_timeout=5.0, tick=0.1,
+                                       outro=outro)
+    assert result == expected
+    assert outro.confirmed is confirmed and (outro.prepared is not None) is keeps

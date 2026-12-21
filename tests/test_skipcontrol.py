@@ -353,7 +353,7 @@ def test_leaving_fullscreen_does_not_stop_auto_skip():
 
 def test_only_a_trusted_outro_drives_the_watched_rule():
     from lib.skipsegments import Segment
-    for quality, expected in (('exact', 2500000), ('shifted', 2500000), ('corroborated', 2500000),
+    for quality, expected in (('exact', 2500000), ('shifted', 2500000), ('corroborated', None),
                               ('agnostic', None), ('unverified', None)):
         outro = Segment('outro', 2500000, 2680000, 'skipdb', quality)
         assert Harness(segments={'outro': outro}).ctl.outro_start_ms() == expected

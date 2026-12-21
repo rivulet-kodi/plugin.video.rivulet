@@ -47,6 +47,10 @@ from lib.stremio import skipproviders
 HANDOFF = 'handoff'
 ABORT = 'abort'
 
+#: `OutroBinge.outcome` values.
+DECLINED = 'declined'
+INTERRUPTED = 'interrupted'
+
 #: The countdown must fit between the credits' start and the end of the
 #: file with this much to spare; a shorter outro keeps the old behaviour.
 FIT_MARGIN_S = 2
@@ -73,6 +77,10 @@ class OutroBinge:
         self.prepared = None
         #: True once the viewer let the countdown run out (or skipped it).
         self.confirmed = False
+        #: How a countdown that was shown ended without a hand-off:
+        #: `DECLINED` (Back) or `INTERRUPTED` (the file ended or the viewer
+        #: stopped while it ran; the wait tells the two apart afterwards).
+        self.outcome = None
         self._seconds = countdown_seconds
         self._prepare = prepare
         self._countdown = countdown
@@ -90,8 +98,14 @@ class OutroBinge:
         self._finished = False
 
     def close(self):
-        """Playback is over: abandon any fetch still running."""
+        """Playback is over: abandon any fetch still running and withdraw a
+        countdown promise still standing (an early exit such as a show
+        request), so the service's "Skip credits" button is not suppressed
+        for a countdown that will never run."""
         self._cancel.set()
+        if self._armed:
+            self._armed = False
+            self._publish({'outro_countdown': False})
 
     def tick(self, position_s, total_s, still_playing=lambda: True):
         """One playback sample (seconds). Returns `HANDOFF` when the
@@ -110,11 +124,12 @@ class OutroBinge:
             self._finish()
             return None
 
-    def _finish(self):
+    def _finish(self, keep_prepared=False):
         """No (further) countdown for this playback; withdraws a promise
         already published so the service's button is not suppressed."""
         self._finished = True
-        self.prepared = None
+        if not keep_prepared:
+            self.prepared = None
         self._cancel.set()
         if self._armed:
             self._armed = False
@@ -171,9 +186,11 @@ class OutroBinge:
             return ABORT
         if verdict is True and still_playing():
             self.confirmed = True
+            self._armed = False     # playback ends now; nothing left to withdraw
             return HANDOFF
-        self._armed = True  # so the withdrawal below is published
-        self._finish()
+        interrupted = not still_playing()
+        self.outcome = INTERRUPTED if interrupted else DECLINED
+        self._finish(keep_prepared=interrupted)
         return None
 
     def _fetch(self):
