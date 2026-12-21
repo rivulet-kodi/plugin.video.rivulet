@@ -44,4 +44,4 @@ jobs:
           esac
           echo "Using --randomly-seed=$SEED (python ${{ matrix.python-version }})"
           echo "### python ${{ matrix.python-version }}: \`--randomly-seed=$SEED\`" >> "$GITHUB_STEP_SUMMARY"
-          pytest tests/ -q --randomly-seed="$SEED"
+          pytest tests/ -q --capture=sys --randomly-seed="$SEED"
