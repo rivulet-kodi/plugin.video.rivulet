@@ -40,7 +40,7 @@ except ImportError:  # pragma: no cover - exercised only without the dependency
 from lib import procflags
 
 GITHUB_REPO = "rivulet-kodi/rivulet-engine"
-SERVER_TAG = "v0.37.0"
+SERVER_TAG = "v0.38.1"
 USER_AGENT = "plugin.video.rivulet"
 
 BINARY_NAME = "rivulet-engine"
@@ -90,7 +90,7 @@ ATTEMPTED_STAMP_NAME = ".server-tag-attempted"
 #: never be slurped whole.
 TAG_STAMP_READ_LIMIT = 64
 # SHA-256 digests for every rivulet-engine SERVER_TAG release asset,
-# computed locally from the downloaded v0.37.0 assets on 2026-12-21 and
+# computed locally from the downloaded v0.38.1 assets on 2026-12-27 and
 # cross-checked against that release's checksums.txt (they agree), then
 # committed here instead of being re-fetched at runtime. Pinning matters
 # because:
@@ -105,7 +105,7 @@ TAG_STAMP_READ_LIMIT = 64
 #    server is a deliberate, auditable decision, not an unattended fetch.
 #
 # The Android arm64/armv7 rows arrived with v0.12.1, x86_64/i386 with
-# v0.19.0 (all re-verified for v0.37.0), and are what make an
+# v0.19.0 (all re-verified for v0.38.1), and are what make an
 # on-device server viable at all: unlike the Linux rows (pure-Go, static)
 # they are cgo builds linked against bionic, verified from the published
 # artifacts as `ELF pie executable ... dynamically linked` with NEEDED
@@ -119,17 +119,17 @@ TAG_STAMP_READ_LIMIT = 64
 # set) for library mode; the archive digest covers it. Re-check both
 # whenever SERVER_TAG moves.
 PINNED_SHA256 = {
-    ("Android", "arm64"): "7ec5d89fbe92cbb5475e099b3b5a03f45c0958fe127728880436b684be01251f",
-    ("Android", "armv7"): "7ab177fc85ad8eb4aef2be749c381169971f3dd09bd0025786cefe04fcf59656",
-    ("Android", "i386"): "eb705533d7f11b03babc99b1c2854f489cbf24b6b89710fbda6caf05f38da47e",
-    ("Android", "x86_64"): "86b32f7162df5d39083ab9a615748dff81a1f4c10482055fab8f7c098123b038",
-    ("Darwin", "arm64"): "c82efccee5501e4d3c75cb110ae51b616794d087f82fef4904e1a65056eb36f8",
-    ("Darwin", "x86_64"): "d392eab94c44538c79f6ab91592c0e8498aec47c83a2ef01bab5bc8e959bf9ea",
-    ("Linux", "arm64"): "86114fa6ce252fbdb90e70e1bec171784fced88bf07a3ec3722dafcb5072b374",
-    ("Linux", "armv7"): "9bf5ce4ff6fe80650b4efecd7bd225d01439f0b1944935b302573ccd535a6719",
-    ("Linux", "x86_64"): "6533421d33c3a99b313dd87d39a3833167aff8a1f99f6ec11b8916eeebc5964c",
-    ("Windows", "arm64"): "a6145fa838697fe03080907c8791e20455e6ae5c034ba8ada6f345fe3448598c",
-    ("Windows", "x86_64"): "cb741c4f1f728694065515e25d537a10874849d7bd3581114d34da3b4ab3ca70",
+    ("Android", "arm64"): "b5e8aba388f8ea01630287dac2bc78feccc7bfeaefed671ea0f8dbd764376998",
+    ("Android", "armv7"): "efb3abb1432af711fc66ce90b331ae0ea7f8f72f33e0257bfe4717c17075f99e",
+    ("Android", "i386"): "8a95d7b3f5b72ed9725a3320cc14f002f99c58e8ca314fb19318a45f8e687b84",
+    ("Android", "x86_64"): "f2068709be0fbc730232b6c1067dda7a19b1e4ea92e5a153189445003206fb75",
+    ("Darwin", "arm64"): "abffdd8edd419b58cfae43ad2a2e5412b09ee295daaba3ef006f26b6d7e760a2",
+    ("Darwin", "x86_64"): "d0dc44c8ba39ca156a7b00734d94bfe0c1e83990b3886b10b4b81f6373901c09",
+    ("Linux", "arm64"): "a1f95947776e37c31954cad60838fec569c785d9e6be28739748760c7755cb33",
+    ("Linux", "armv7"): "7aed273b31a1df2575547ea60fdbdd88e2b02ca354ec048fbd141e3b2fb0be0c",
+    ("Linux", "x86_64"): "2cb7c7b5638cdec6c1df1282ecaac088b4e3c8071da46e83ba8c9fc28d4f2fe9",
+    ("Windows", "arm64"): "1753403b8dd8c7625d8427946f8a26c9ec480c5a4947a1850037fc490b9b315e",
+    ("Windows", "x86_64"): "b4467ee2762c1e2d241faa4cbe1983d167ca6cdbefdcbceab712574ec33e8c09",
 }
 
 
