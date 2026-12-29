@@ -1065,8 +1065,11 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
                 # `lib.ui.player` published the title's ids for script.trakt,
                 # which clears them on stop/end but has no error callback: a
                 # stream that failed to open would leave them to be scrobbled
-                # with the next, unrelated video.
-                xbmc_module.executebuiltin("ClearProperty(%s,home)" % scrobble.TRAKT_IDS_PROPERTY)
+                # with the next, unrelated video. Cleared directly: a queued
+                # builtin could run after the next playback set its own.
+                import xbmcgui
+
+                xbmcgui.Window(10000).clearProperty(scrobble.TRAKT_IDS_PROPERTY)
 
         def sample_if_playing(self):
             """Call once per `main()` loop tick -- a no-op unless BOTH

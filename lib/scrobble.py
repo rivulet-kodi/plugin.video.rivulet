@@ -23,6 +23,10 @@ _ID_RE = re.compile(r'(?:(tt[0-9]{1,12})|tmdb:([0-9]{1,12}))(?::([0-9]{1,5}):([0
 
 _MAX_NUMBER = 99999
 
+#: Anime databases that number episodes per entry, not per season: such an
+#: episode never maps onto the IMDb id of its show.
+NATIVE_PREFIXES = ('kitsu:', 'mal:', 'anilist:', 'anidb:')
+
 
 def _parse_id(value):
     """`(ids, season, episode)` of a Stremio id, or None when Trakt could
@@ -81,5 +85,7 @@ def identify(stype, video_id, alias, meta):
     season, episode = _number(video.get('season')), _number(video.get('episode'))
     if season is None or episode is None:
         return {}, None, None
+    if video_id.startswith(NATIVE_PREFIXES):
+        return {}, season, episode
     show = _parse_id(meta.get('id'))
     return (show[0] if show and show[1] is None else {}), season, episode
