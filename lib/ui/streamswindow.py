@@ -109,7 +109,7 @@ import threading
 
 import xbmcgui
 
-from lib import outrobinge, skipsegments
+from lib import outrobinge, scrobble, skipsegments
 from lib.stremio import streaminfo
 from lib.ui.binge import next_video, pick_binge_stream
 from lib.ui.creditsrow import CREDITS, fill_credits, open_credit
@@ -1443,11 +1443,6 @@ def _query_addon_streams_retrying(client, transport_url, addon_name, stype, sid)
     return pairs, failed, reason
 
 
-#: Anime ids stream addons take as they are; their episode numbers do not
-#: map onto an IMDb season and episode.
-_NATIVE_PREFIXES = ('kitsu:', 'mal:', 'anilist:', 'anidb:')
-
-
 def imdb_id_for(meta):
     """The IMDb id (``tt...``) a meta carries, or ``''``. Kodi-free.
 
@@ -1476,10 +1471,12 @@ def stream_alias(sid, meta):
     and the picker said "no streams", while the same title from a search
     (a Cinemeta ``tt`` id) played. A movie maps to the IMDb id; an
     episode to ``tt...:season:episode``, from its entry in the series'
-    videos or the id's own trailing numbers.
+    videos or the id's own trailing numbers. Anime ids
+    (`scrobble.NATIVE_PREFIXES`) stay as they are: stream addons take them,
+    and their episode numbers do not map onto an IMDb season and episode.
     """
     sid = str(sid or '')
-    if not sid or sid.startswith('tt') or sid.startswith(_NATIVE_PREFIXES):
+    if not sid or sid.startswith('tt') or sid.startswith(scrobble.NATIVE_PREFIXES):
         return ''
     imdb = imdb_id_for(meta)
     if not imdb:

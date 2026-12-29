@@ -8,6 +8,7 @@ base64url-decoded stream dict for action=play. This module owns the only
 xbmc* calls involved in actually starting playback.
 """
 import contextlib
+import json
 import threading
 import time
 from urllib.parse import urlencode
@@ -16,7 +17,7 @@ import xbmc
 import xbmcgui
 import xbmcplugin
 
-from lib import livetv
+from lib import livetv, scrobble
 from lib.library import iso8601_utc
 from lib.stremio.server import (
     UNKNOWN_FILE_IDX,
@@ -67,7 +68,7 @@ from lib.ui.playbackmeta import (
     sanitize_title,
     split_embedded_headers,
 )
-from lib.ui.uicommon import CANCELLED, deliver_queued_input, wait_cancellable
+from lib.ui.uicommon import CANCELLED, _home_property, deliver_queued_input, wait_cancellable
 
 #: Bounded (connect, read) timeouts for the pre-buffer network calls. The
 #: SHORT read timeout is what makes the "Preparing stream" dialog
@@ -1660,7 +1661,24 @@ def _stream_plot(stream):
         return ''
 
 
-def _apply_item_metadata(list_item, stream, stype, item_meta, filename):
+def _playing_identity(stype, sid, video_id, item_meta):
+    """`(ids, season, episode)` of what is about to play
+    (`lib.scrobble.identify`); nothing for a live channel, which is neither
+    a movie nor an episode. Never raises: the metadata is the addon's, and
+    knowing what plays is a bonus."""
+    if _is_live_item(stype, item_meta):
+        return {}, None, None
+    try:
+        from lib.ui.streamswindow import stream_alias
+        meta = (item_meta or {}).get('meta') or {}
+        playing_id = str(video_id or sid or '')
+        return scrobble.identify(stype, playing_id, stream_alias(playing_id, meta), meta)
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        log('player: identifying %s/%s failed: %r' % (stype, sid, exc), xbmc.LOGWARNING)
+        return {}, None, None
+
+
+def _apply_item_metadata(list_item, stream, stype, item_meta, filename, season=None, episode=None, episode_title=''):
     """Populate `list_item`'s label and video-info metadata (title, art,
     plot, year, rating, genre, duration, mediatype/tvshowtitle, cast) so
     Kodi's fullscreen OSD shows a real title and artwork instead of "Not
@@ -1685,6 +1703,13 @@ def _apply_item_metadata(list_item, stream, stype, item_meta, filename):
     `item_meta` has no `label`, and preserved as `originaltitle` when a
     more specific `item_meta['label']` title is chosen instead, so the
     user can still see which exact release is playing.
+
+    `season`/`episode` (None when unknown) and `episode_title` describe the
+    episode being played. Kodi's episode convention is the show, the numbers
+    and the episode's own title in separate fields, which is how skins draw
+    them (Estuary: "S1E2: <title>") and how scrobblers read them. The
+    composed "Show - S01E02 Title" label stays the ListItem's label, and is
+    the title only when the numbers or the episode's title are missing.
     """
     item_meta = item_meta or {}
     meta = item_meta.get('meta') or {}
@@ -1705,6 +1730,12 @@ def _apply_item_metadata(list_item, stream, stype, item_meta, filename):
         list_item.setArt(art)
 
     info = {'mediatype': 'episode' if stype == 'series' else 'movie'}
+    show_name = escape_label(str(meta['name'])) if stype == 'series' and meta.get('name') else ''
+    if season is not None and episode is not None:
+        info['season'] = season
+        info['episode'] = episode
+        if show_name:
+            title = escape_label(sanitize_title(episode_title)) or title
     if title:
         info['title'] = title
 
@@ -1738,7 +1769,9 @@ def _apply_item_metadata(list_item, stream, stype, item_meta, filename):
         info['plotoutline'] = tagline
 
     year = parse_year(meta.get('releaseInfo') or meta.get('year'))
-    if year is not None:
+    if year is not None and (stype != 'series' or episode is not None):
+        # An episode with a year but no number is what script.trakt files as
+        # a movie of that name and year (issue #174).
         info['year'] = year
 
     rating = parse_rating(meta.get('imdbRating'))
@@ -1760,8 +1793,8 @@ def _apply_item_metadata(list_item, stream, stype, item_meta, filename):
     if duration is not None:
         info['duration'] = duration
 
-    if stype == 'series' and meta.get('name'):
-        info['tvshowtitle'] = escape_label(str(meta['name']))
+    if show_name:
+        info['tvshowtitle'] = show_name
 
     set_video_info(list_item, info)
     set_video_cast(list_item, meta.get('cast'))
@@ -2090,10 +2123,19 @@ def _build_playable_item(stream, stype, sid, item_meta, video_id, resume=None):
         if mime:
             list_item.setMimeType(mime)
 
-    _apply_item_metadata(list_item, stream, stype, item_meta, filename)
+    ids, season, episode = _playing_identity(stype, sid, video_id, item_meta)
+    video = scrobble.video_entry((item_meta or {}).get('meta'), video_id or sid)
+    _apply_item_metadata(
+        list_item, stream, stype, item_meta, filename,
+        season=season, episode=episode, episode_title=str(video.get('title') or video.get('name') or ''),
+    )
 
     if subtitle_fetch is not None and subtitle_fetch.urls:
         list_item.setSubtitles(subtitle_fetch.urls)
+
+    # Always written, empty included: ids left by an earlier playback would
+    # scrobble this one as that title.
+    _home_property(scrobble.TRAKT_IDS_PROPERTY, json.dumps(ids) if ids else '')
 
     return url, list_item
 

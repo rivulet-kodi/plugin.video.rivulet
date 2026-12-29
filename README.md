@@ -50,6 +50,9 @@ account.
   both ways between Kodi and Stremio.
 - **Resume and watch progress** — resume locally when logged out, or sync
   progress and watched state to your Stremio account.
+- **Trakt scrobbling** — with the
+  [Trakt add-on](https://github.com/trakt/script.trakt) installed, movies and
+  episodes played from Rivulet are identified by their IMDb or TMDB id.
 - **Automatic next episode** — continue a series after a cancellable
   countdown, preferring the same release group.
 - **Subtitles out of the box** — pulled from your installed Stremio
