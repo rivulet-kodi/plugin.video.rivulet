@@ -562,6 +562,8 @@ def test_onplaybackerror_before_av_started_clears_context_and_resume_offset():
         env.player_get_time = 50.0
         env.player_get_total_time = 100.0
         player.onPlayBackError()
+        # script.trakt has no error callback of its own to drop the ids in.
+        assert env.executed_builtins == ['ClearProperty(script.trakt.ids,home)']
     assert store.get_now_playing() is None
     assert store.get_resume_offset_ms() is None
     assert store.progress_calls == []  # never accepted -> no local flush
@@ -583,6 +585,7 @@ def test_stop_of_the_previous_video_does_not_wipe_the_new_playbacks_context():
         player.onPlayBackStopped()  # the FIRST video's stop callback
         assert store.get_now_playing() == new_context
         assert store.get_resume_offset_ms() == 45000
+        assert env.executed_builtins == []  # the ids are the new playback's
 
         env.player_get_time = 1.0
         env.player_get_total_time = 100.0

@@ -42,7 +42,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from lib import iptv, library, logrotate, procflags, s4me, serverenv
+from lib import iptv, library, logrotate, procflags, s4me, scrobble, serverenv
 from lib import settings as _settings
 from lib.store import Store
 from lib.stremio.api import StremioAPI
@@ -1062,6 +1062,11 @@ def build_progress_player(xbmc_module, store, api, log_fn, sync_enabled_fn, spaw
             if owns_context:
                 store.set_now_playing(None)
                 store.set_resume_offset_ms(None)
+                # `lib.ui.player` published the title's ids for script.trakt,
+                # which clears them on stop/end but has no error callback: a
+                # stream that failed to open would leave them to be scrobbled
+                # with the next, unrelated video.
+                xbmc_module.executebuiltin("ClearProperty(%s,home)" % scrobble.TRAKT_IDS_PROPERTY)
 
         def sample_if_playing(self):
             """Call once per `main()` loop tick -- a no-op unless BOTH
