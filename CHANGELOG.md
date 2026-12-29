@@ -4,6 +4,11 @@ Full release history of the Rivulet add-on. `addon.xml` `<news>` carries only th
 release (Kodi's checker caps it at 1500 characters and the whole add-on.xml is part of every
 repository index download). Newest first.
 
+## v0.52.0
+
+- New: works with the Trakt add-on. Movies and episodes played from Rivulet are identified by their IMDb or TMDB id, so episodes are no longer scrobbled as movies with the same name.
+- Change: the player shows an episode's own title, with the show name and the season and episode number in their own fields.
+
 ## v0.51.1
 
 - Fix: with a memory cache size set, skipping back after a video has played to the end no longer waits forever for data. Comes with rivulet-engine v0.38.1, installed automatically.
